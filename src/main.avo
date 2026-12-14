@@ -1,0 +1,11 @@
+pub fn answer() -> i64 {
+    return 42
+}
+
+pub fn main() {
+    println(answer())
+}
+
+test "avocet_pkg answer" {
+    assert answer() == 42
+}

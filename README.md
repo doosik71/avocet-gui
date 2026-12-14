@@ -1,0 +1,237 @@
+# AVOCET GUI
+
+[Avocet](https://github.com/doosik71/avocet) 언어(`.avo`)로 작성하는 Windows·Linux용 네이티브 GUI 라이브러리입니다.
+
+> **상태: API 설계 단계.** 아직 실행 가능한 기능이 없습니다. 전체 공개 API를 먼저 `extern` 선언으로 확정하고, 이후 버전에서 선언마다 구현을 채웁니다. 진행 계획은 [마일스톤](docs/milestone.md)에 있습니다.
+
+## 목표
+
+- **다중 OS**: 같은 소스로 Windows와 Linux(Wayland, X11)에서 빌드하고 같은 결과를 얻습니다.
+- **간결하고 체계적인 API**: 사람과 AI 에이전트가 문서 없이도 호출 형태를 예측할 수 있도록 하나의 규칙으로 API를 구성합니다.
+- **빠른 실행**: GPU 렌더링, 변경된 부분만 다시 계산·그리기, 화면에 보이는 항목만 만드는 가상화 목록을 기본으로 합니다.
+- **최신 GUI 기능**: HiDPI, 다크 모드와 테마, 애니메이션, 벡터 그래픽, 리치 텍스트, 한글 IME, 접근성, 다중 창, 클립보드, 드래그 앤 드롭을 지원합니다.
+- **안정된 API**: 버전이 바뀌어도 공개 API의 시그니처는 바뀌지 않습니다. [API 안정성 정책](#api-안정성-정책)을 참고하세요.
+
+## 예제
+
+상태(`Counter`), 메시지(`Msg`), 상태 갱신(`update`), 화면 선언(`view`)으로 앱을 구성합니다.
+
+```avocet
+use gui
+use gui.ui
+use gui.cmd
+use gui.layout
+use gui.window
+
+struct Counter {
+    count: i64 = 0
+}
+
+enum Msg {
+    Increment
+    Decrement
+    Reset
+}
+
+fn update(state: Counter, msg: Msg) -> (Counter, cmd.Cmd<Msg>) {
+    let mut next = state
+    match msg {
+        Msg.Increment => { next.count += 1 }
+        Msg.Decrement => { next.count -= 1 }
+        Msg.Reset => { next.count = 0 }
+    }
+    return (next, cmd.empty<Msg>())
+}
+
+fn view(state: Counter) -> ui.Node<Msg> {
+    return ui.column<Msg>([
+        ui.text<Msg>("Count: {state.count}", ui.Text { size: 32.0 }),
+        ui.row<Msg>([
+            ui.button<Msg>("-", Msg.Decrement),
+            ui.button<Msg>("+", Msg.Increment),
+            ui.button<Msg>("Reset", Msg.Reset, ui.Button { variant: ui.Variant.Ghost }),
+        ], ui.Row { gap: 8.0 }),
+    ], ui.Column { gap: 16.0, align: layout.Align.Center })
+}
+
+pub fn main() -> i32 {
+    let app = gui.App<Counter, Msg> {
+        state: Counter {},
+        update: update,
+        view: view,
+        window: window.WindowOptions { title: "Counter", width: 360.0, height: 240.0 },
+    }
+    match gui.run(app) {
+        Ok(_) => { return 0 }
+        Err(e) => {
+            std.io.eprintln("gui error: {e.message}")
+            return 1
+        }
+    }
+}
+```
+
+`update`는 이전 상태를 받아 새 상태를 반환합니다. Avocet의 가변 값 의미론(MVS)과 Perceus 재사용(FBIP) 덕분에 상태를 다른 곳에서 공유하지 않으면 복사 없이 제자리에서 갱신됩니다. `view`는 상태로부터 화면 트리를 값으로 만들며, 라이브러리가 이전 트리와 비교해 바뀐 부분만 레이아웃하고 다시 그립니다.
+
+이 예제의 함수들은 아직 `extern` 선언 단계이므로 지금은 컴파일되지 않습니다. 각 함수가 구현되는 시점은 [마일스톤](docs/milestone.md)을 참고하세요.
+
+## 설계 원칙
+
+1. **상태는 값, 화면은 상태의 함수.** 전역 위젯 객체, 부모 포인터, 콜백 등록이 없습니다. 참조를 저장할 수 없고 순환이 없는 Avocet 메모리 모델과 그대로 맞습니다.
+2. **한 가지 호출 형태.** 모든 위젯은 `ui.<위젯><M>(필수 인자..., props = <위젯> {})` 형태입니다. 필수 인자는 1~3개의 위치 인자이고, 선택 항목은 기본값이 있는 props 구조체 필드입니다.
+3. **두 단계 API.** 대부분의 앱은 선언형 `gui.ui` 계층만 씁니다. 게임, 시각화, 자체 이벤트 루프가 필요한 경우에는 `gui.window`·`gui.event`·`gui.gfx` 저수준 계층을 직접 사용합니다. 두 계층은 같은 `gfx.Scene` 그리기 모델을 공유합니다.
+4. **예외 없는 오류 처리.** 실패할 수 있는 함수는 `Result<T, gui.GuiError>`를, 없을 수 있는 값은 `T?`를 반환합니다.
+5. **검증 가능한 UI.** `gui.testing`으로 창 없이 렌더링하고 입력을 흉내 내며, `key`로 노드를 찾아 결과를 검사합니다. AI 에이전트가 `avocet test`만으로 UI 변경을 검증할 수 있습니다.
+
+## API 규약
+
+| 항목 | 규칙 | 예 |
+| :--- | :--- | :--- |
+| 이름 | 함수는 `snake_case`, 타입은 `PascalCase`. 위젯 생성 함수는 명사, 동작은 동사, 질의는 `is_`·`has_` | `ui.button`, `window.set_title`, `window.is_focused` |
+| 위젯 props | 위젯과 같은 이름의 구조체. 모든 필드에 기본값이 있음 | `ui.button<Msg>("OK", Msg.Ok, ui.Button { variant: ui.Variant.Primary })` |
+| 메시지 타입 | `ui`·`cmd` 생성 함수에는 메시지 타입 인자 `<M>`를 항상 적음 | `ui.text<Msg>("Hi")`, `cmd.empty<Msg>()` |
+| 값 변환 이벤트 | 입력값을 메시지로 바꾸는 함수를 받음 | `ui.slider<Msg>(state.volume, \|v\| Msg.Volume(v))` |
+| 공통 props 필드 | 모든 위젯 props에 같은 이름으로 존재 | `key`, `width`, `height`, `padding`, `margin`, `enabled`, `visible`, `tooltip`, `label` |
+| 단위 | 좌표·크기는 논리 픽셀 `f32`, 시간은 `std.time.Duration`, 각도는 라디안, 색은 sRGB | `geom.Rect { x: 0.0, y: 0.0, w: 100.0, h: 40.0 }` |
+| 오류 | `gui.GuiError { kind: gui.ErrorKind, message: str }` | `Err(e) => e.kind` |
+| 스레드 | `gui.run`과 창·그리기 함수는 메인 스레드에서 호출. 오래 걸리는 작업은 `cmd.perform`으로 작업 스레드에서 실행 | `cmd.perform<Msg>(\|\| load(path), \|r\| Msg.Loaded(r))` |
+| 확장 가능 열거형 | `event.Event`, `event.Key`, `gui.ErrorKind`는 이후 버전에 변형이 추가될 수 있으므로 `match`에 `_` 갈래를 둠 | `_ => {}` |
+
+메시지 타입 인자를 항상 적는 규칙은 현재 Avocet 컴파일러가 기대 타입으로부터 제네릭 인자를 추론하지 못하기 때문입니다. 추론이 지원된 뒤에도 이 표기는 그대로 유효합니다. [선행 조건](docs/milestone.md#avocet-선행-조건)
+
+## 모듈 구성
+
+| 모듈 | 역할 | 주요 선언 |
+| :--- | :--- | :--- |
+| `gui` | 앱 실행 진입점, 공통 오류 | `App<S, M>`, `run`, `GuiError`, `ErrorKind`, `version` |
+| `gui.geom` | 기하 값 타입 | `Point`, `Size`, `Rect`, `Insets`, `Transform` |
+| `gui.color` | 색과 그라디언트 | `Color`, `rgb`, `rgba`, `hex`, `mix`, `Gradient` |
+| `gui.window` | 창·모니터·커서 (저수준) | `WindowId`, `WindowOptions`, `open`, `close`, `set_title`, `set_size`, `set_fullscreen`, `scale_factor`, `monitors`, `Cursor` |
+| `gui.event` | 입력·창 이벤트 (저수준) | `Event`, `PointerEvent`, `KeyEvent`, `Key`, `Modifiers`, `ImeEvent`, `poll`, `wait` |
+| `gui.gfx` | 2D 그리기 모델 | `Scene`, `Paint`, `Path`, `Stroke`, `Shadow`, `fill_rect`, `fill_path`, `stroke_path`, `draw_text`, `draw_image`, `push_clip`, `push_transform`, `push_layer`, `present` |
+| `gui.text` | 글꼴·텍스트 배치 | `Font`, `FontWeight`, `TextStyle`, `Span`, `load_font`, `measure` |
+| `gui.image` | 이미지 디코딩 | `Image`, `load`, `decode`, `from_rgba` (PNG, JPEG, SVG) |
+| `gui.layout` | 배치 값 타입 | `Length`, `Align`, `Justify`, `Axis`, `Wrap`, `Track` |
+| `gui.style` | 테마와 디자인 토큰 | `Theme`, `ThemeMode`, `Palette`, `Typography`, `light`, `dark`, `system` |
+| `gui.ui` | 선언형 위젯 트리 | `Node<M>`, 위젯·컨테이너 생성 함수와 props 구조체 |
+| `gui.cmd` | `update`가 반환하는 부수 효과 | `Cmd<M>`, `empty`, `batch`, `after`, `perform`, `next_frame`, `focus`, `copy_text`, `open_files`, `save_file`, `close_window` |
+| `gui.anim` | 전환 애니메이션 | `Easing`, `Transition`, `Spring` |
+| `gui.clipboard` | 클립보드 (저수준) | `read_text`, `write_text`, `read_image`, `write_image` |
+| `gui.dialog` | OS 기본 대화상자 옵션 | `FileFilter`, `OpenOptions`, `SaveOptions`, `MessageOptions` |
+| `gui.testing` | 창 없는 UI 테스트 | `Harness`, `mount`, `click`, `type_text`, `press_key`, `find`, `render`, `snapshot` |
+
+`gui.ui`가 제공할 위젯은 다음과 같습니다.
+
+- **기본**: `text`, `rich_text`, `icon`, `image`, `divider`, `spacer`
+- **입력**: `button`, `icon_button`, `checkbox`, `switch`, `radio`, `slider`, `text_input`, `text_area`, `number_input`, `select`, `combo_box`
+- **상태 표시**: `progress`, `spinner`, `badge`
+- **배치**: `row`, `column`, `stack`, `grid`, `wrap`, `scroll`, `container`, `card`
+- **탐색과 오버레이**: `tabs`, `split`, `tree`, `menu_bar`, `context_menu`, `popover`, `tooltip`, `dialog`, `toast`
+- **데이터**: `list`(가상화), `table`(가상화, 열 정렬·크기 조절)
+- **고급**: `canvas`(`gfx.Scene` 삽입), `window`(보조 창), `keymap`(단축키), `focus_scope`, `drag_source`, `drop_target`, `animate`
+
+## 아키텍처
+
+```text
+┌──────────────────────────────────────────────────────────────┐
+│ 사용자 앱 (.avo)                                               │
+├──────────────────────────────────────────────────────────────┤
+│ gui.ui · gui.cmd · gui.anim · gui.style      선언형 계층 (Avocet) │
+│   트리 비교(diff) → 레이아웃 → 스타일 → gfx.Scene 생성            │
+├──────────────────────────────────────────────────────────────┤
+│ gui.window · gui.event · gui.gfx · gui.text  저수준 계층 (Avocet) │
+├──────────────────────────────────────────────────────────────┤
+│ native/ (C11 shim, use c 로 호출)                               │
+│   Windows: Win32 · Direct3D 11 · DirectWrite · IMM32/TSF · UIA  │
+│   Linux:   Wayland/X11 · Vulkan · FreeType/HarfBuzz/fontconfig │
+│            · text-input-v3/XIM · AT-SPI                        │
+│   공통:    CPU 래스터라이저 (GPU 대체 경로, 테스트 기준 이미지)     │
+└──────────────────────────────────────────────────────────────┘
+```
+
+위젯, 레이아웃, 트리 비교, 스타일, 애니메이션, 이벤트 분배는 모두 Avocet으로 작성합니다. `native/`는 OS와 GPU API에 닿는 부분만 담는 얇은 C 계층이며, 다음 이유로 필요합니다.
+
+- Avocet C FFI의 콜백은 호출이 끝나기 전에만 쓸 수 있습니다. `WndProc`, Wayland 리스너처럼 OS가 보관하는 콜백은 C 계층이 받아 이벤트 큐에 쌓고, Avocet은 `event.poll`로 꺼냅니다.
+- Direct3D와 DirectWrite는 COM 인터페이스이고, 현재 FFI는 값으로 전달하는 구조체와 Avocet 리스트 전달을 지원하지 않습니다. C 계층은 스칼라 인자만 받는 함수로 그리기 명령을 받아 내부에서 묶어 GPU로 보냅니다.
+
+C 계층의 경계는 내부 구현이므로, FFI 기능이 늘어나 경계를 옮기더라도 공개 API는 바뀌지 않습니다.
+
+## 지원 플랫폼
+
+| OS | 최소 버전 | 창·입력 | 렌더링 | 텍스트 |
+| :--- | :--- | :--- | :--- | :--- |
+| Windows | Windows 10 1809 이상, x64 | Win32 | Direct3D 11 (WARP·CPU 대체) | DirectWrite |
+| Linux | glibc 2.31 이상, x86_64 | Wayland 우선, X11 대체 | Vulkan 1.1 (CPU 대체) | FreeType, HarfBuzz, fontconfig |
+
+ARM64와 macOS는 현재 범위에 포함하지 않습니다. 플랫폼별 코드는 `native/` 아래에만 두어 이후 추가할 수 있게 합니다.
+
+## extern 기반 개발 전략
+
+공개 API 전체를 먼저 `pub extern fn`으로 선언하고, 구현할 때 `extern`을 지우고 본문을 채웁니다.
+
+```avocet
+// 설계 단계 (v0.1.0): 시그니처만 존재
+pub extern fn set_title(id: WindowId, title: str) -> Result<(), gui.GuiError>
+
+// 구현 단계: 시그니처는 그대로, 본문만 추가
+pub fn set_title(id: WindowId, title: str) -> Result<(), gui.GuiError> {
+    ...
+}
+```
+
+- Avocet은 `extern fn`을 문서용 메타데이터로 다룹니다. 선언은 `avocet check`와 `avocet build`를 통과하고 `avocet doc`에 포함됩니다.
+- 아직 구현하지 않은 함수를 호출하면 컴파일 단계에서 `E4002 Undefined symbol`이 납니다. 실행 중에 실패하는 임시 구현은 만들지 않습니다.
+- 구조체와 열거형에는 `extern` 형태가 없으므로 설계 단계에서 필드와 변형을 모두 확정합니다. 계산만 하는 값 타입(`geom`, `color`, `layout`)은 설계 단계에서 바로 구현합니다.
+- `impl` 블록 안에는 `extern`을 쓸 수 없으므로, 구현이 필요한 공개 API는 모두 모듈 수준 함수로 제공합니다.
+- 라이브러리 내부 코드도 `extern` 함수를 호출할 수 없으므로, 구현은 의존 관계 순서(창·이벤트 → 그리기·텍스트 → 위젯 → 앱 실행)로 진행합니다.
+
+## API 안정성 정책
+
+- `v0.1.0`에서 공개 API를 동결합니다. 이후 `v1.0.0`까지의 릴리스는 `extern` 선언을 구현으로 바꾸는 작업만 포함합니다.
+- `avocet doc`이 출력한 공개 시그니처를 `api/gui.api`에 저장하고, CI에서 현재 출력과 비교합니다. 기존 선언의 변경과 삭제는 실패로 처리합니다.
+- 추가는 다음 경우만 허용합니다. 새 함수와 새 타입, 기본값이 있는 구조체 필드, 확장 가능 열거형의 새 변형.
+- 설계 결함으로 시그니처를 바꿔야 할 때는 `docs/rfcs/`에 RFC를 작성하고, 새 이름의 함수를 추가한 뒤 기존 함수는 다음 주 버전까지 유지합니다.
+
+## 디렉터리 구조 (계획)
+
+```text
+avocet-gui/
+├── Avocet.toml          # 패키지 매니페스트 (entry = src/lib.avo, exports)
+├── LICENSE              # Apache License 2.0
+├── README.md
+├── api/gui.api          # 공개 API 스냅숏 (avocet doc 출력)
+├── docs/
+│   ├── milestone.md     # 마일스톤과 버전 계획
+│   └── rfcs/            # API 변경 제안
+├── src/
+│   ├── lib.avo          # gui: App, run, GuiError
+│   ├── geom.avo  color.avo  layout.avo  style.avo
+│   ├── window.avo  event.avo  gfx.avo  text.avo  image.avo
+│   ├── ui.avo  cmd.avo  anim.avo
+│   ├── clipboard.avo  dialog.avo
+│   └── testing.avo
+├── native/              # C11 shim (CMake)
+│   ├── include/avogui.h
+│   ├── win32/  wayland/  x11/
+│   └── render/          # D3D11, Vulkan, CPU 래스터라이저
+├── examples/            # 구현된 API만 사용하는 실행 예제
+└── tests/               # 통합 테스트와 기준 이미지
+```
+
+## 요구 사항
+
+- [Avocet](https://github.com/doosik71/avocet) `0.1.0` 이상
+- Windows: Visual Studio 2022 Build Tools(C 컴파일러, Windows SDK), CMake 3.24 이상
+- Linux: GCC 또는 Clang, CMake 3.24 이상, `libwayland-dev`, `libxkbcommon-dev`, `libx11-dev`, `libvulkan-dev`, `libfreetype-dev`, `libharfbuzz-dev`, `libfontconfig-dev`
+
+빌드 명령은 `native/` 계층이 생기는 [M2](docs/milestone.md#m2-창과-이벤트-v020)에서 확정합니다.
+
+## 문서
+
+- [마일스톤과 버전 계획](docs/milestone.md)
+- [Avocet 언어 명세](https://github.com/doosik71/avocet/blob/main/docs/spec/avocet-spec.ko.md)
+- [Avocet 제로 코스트 FFI (RFC-0004)](https://github.com/doosik71/avocet/blob/main/docs/rfcs/0004-zero-cost-ffi.md)
+
+## 라이선스
+
+AVOCET GUI는 [Apache License 2.0](LICENSE)에 따라 배포됩니다.

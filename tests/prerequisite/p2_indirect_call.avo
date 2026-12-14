@@ -1,0 +1,50 @@
+enum Msg {
+    Set(i64)
+    Increment
+}
+
+struct State {
+    count: i64
+}
+
+fn with_message(count: i64, msg: Msg, callback: fn(i64, Msg) -> i64) -> i64 {
+    return callback(count, msg)
+}
+
+fn with_state(state: State, callback: fn(State) -> i64) -> i64 {
+    return callback(state)
+}
+
+fn update(count: i64, msg: Msg) -> i64 {
+    return match msg {
+        Msg.Set(value) => value
+        Msg.Increment => count + 1
+    }
+}
+
+fn read(state: State) -> i64 {
+    return state.count
+}
+
+fn verify_message() {
+    let offset: i64 = 2
+    assert with_message(5, Msg.Set(40), |count, msg| update(count, msg) + offset) == 42
+    assert with_message(5, Msg.Increment, update) == 6
+}
+
+fn verify_state() {
+    assert with_state(State { count: 42 }, read) == 42
+}
+
+test "P2 indirectly calls a function with an enum argument" {
+    verify_message()
+}
+
+test "P2 indirectly calls a function with a struct argument" {
+    verify_state()
+}
+
+pub fn main() {
+    verify_message()
+    verify_state()
+}

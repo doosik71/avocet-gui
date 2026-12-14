@@ -1,0 +1,11 @@
+use c "feature_probe.h" as probe
+
+pub fn answer() -> i32 {
+    return ffi {
+        probe.avocet_gui_probe_answer()
+    }
+}
+
+test "scalar C call through explicit link options" {
+    assert answer() == 42
+}

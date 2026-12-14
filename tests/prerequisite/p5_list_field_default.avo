@@ -1,0 +1,32 @@
+struct Node<M> {
+    message: M
+    children: [Node<M>] = []
+}
+
+enum Msg {
+    Increment
+    Reset
+}
+
+struct Props {
+    spacing: [i64] = [4, 8]
+}
+
+fn verify() {
+    let leaf = Node<Msg> { message: Msg.Increment }
+    let parent = Node<Msg> { message: Msg.Reset, children: [leaf] }
+    assert leaf.children.len() == 0
+    assert parent.children.len() == 1
+    let props = Props {}
+    assert props.spacing.len() == 2
+    assert props.spacing[0] == 4
+    assert props.spacing[1] == 8
+}
+
+test "P5 evaluates omitted empty and populated list fields" {
+    verify()
+}
+
+pub fn main() {
+    verify()
+}

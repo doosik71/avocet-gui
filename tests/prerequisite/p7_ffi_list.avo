@@ -1,0 +1,31 @@
+use c "feature_probe.h" as probe
+
+fn verify() {
+    let mut values: [i32] = [10, 20, 30]
+    let original = values
+    let empty: [i32] = []
+    assert ffi {
+        probe.probe_sum(values, 3)
+    } == 60
+    assert ffi {
+        probe.probe_sum(empty, 0)
+    } == 0
+
+    ffi {
+        probe.probe_increment(values, 3)
+    }
+    assert values[0] == 11
+    assert values[1] == 22
+    assert values[2] == 33
+    assert original[0] == 10
+    assert original[1] == 20
+    assert original[2] == 30
+}
+
+test "P7 C receives a scalar list and writes through a mutable list" {
+    verify()
+}
+
+pub fn main() {
+    verify()
+}

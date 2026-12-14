@@ -1,0 +1,22 @@
+use c "feature_probe.h" as probe
+
+fn verify() {
+    let point = ffi {
+        probe.probe_point(10, 20)
+    }
+    let shifted = ffi {
+        probe.probe_translate(point, -3, 2)
+    }
+    assert shifted.x == 7
+    assert shifted.y == 22
+    assert point.x == 10
+    assert point.y == 20
+}
+
+test "P7 C accepts and returns a struct by value" {
+    verify()
+}
+
+pub fn main() {
+    verify()
+}

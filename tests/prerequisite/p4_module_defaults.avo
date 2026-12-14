@@ -1,0 +1,23 @@
+use p4_widgets as ui
+
+enum Msg {
+    Increment
+}
+
+fn verify() {
+    let by_default = ui.button<Msg>("+", Msg.Increment)
+    let custom = ui.button<Msg>("+", Msg.Increment, ui.Button { width: 24 })
+    assert by_default.width == 16
+    assert custom.width == 24
+    assert match by_default.message {
+        Msg.Increment => true
+    }
+}
+
+test "P4 omits props on an imported generic function that takes a message" {
+    verify()
+}
+
+pub fn main() {
+    verify()
+}

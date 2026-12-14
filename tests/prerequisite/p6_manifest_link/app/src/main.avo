@@ -1,0 +1,5 @@
+use native_probe
+
+pub fn main() {
+    assert native_probe.answer() == 42
+}

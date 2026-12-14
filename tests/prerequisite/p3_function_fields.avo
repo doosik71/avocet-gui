@@ -1,0 +1,66 @@
+struct Counter {
+    count: i64
+}
+
+enum Msg {
+    Increment(i64)
+    Updated
+}
+
+struct Cmd<M> {
+    message: M
+}
+
+struct Node<M> {
+    count: i64
+    message: M
+}
+
+struct App<S, M> {
+    state: S
+    update: fn(S, M) -> (S, Cmd<M>)
+    view: fn(S) -> Node<M>
+}
+
+fn update(state: Counter, msg: Msg) -> (Counter, Cmd<Msg>) {
+    let count = match msg {
+        Msg.Increment(amount) => state.count + amount
+        Msg.Updated => state.count
+    }
+    return (Counter { count: count }, Cmd<Msg> { message: Msg.Updated })
+}
+
+fn view(state: Counter) -> Node<Msg> {
+    return Node<Msg> { count: state.count, message: Msg.Increment(3) }
+}
+
+fn step<S, M>(app: App<S, M>, msg: M) -> (S, Cmd<M>) {
+    return app.update(app.state, msg)
+}
+
+fn render<S, M>(app: App<S, M>, state: S) -> Node<M> {
+    let draw = app.view
+    return draw(state)
+}
+
+fn verify() {
+    let app = App<Counter, Msg> { state: Counter { count: 10 }, update: update, view: view }
+    let before = render<Counter, Msg>(app, app.state)
+    let (next, cmd) = step<Counter, Msg>(app, before.message)
+    assert before.count == 10
+    assert next.count == 13
+    assert match cmd.message {
+        Msg.Updated => true
+        _ => false
+    }
+    let after = render<Counter, Msg>(app, next)
+    assert after.count == 13
+}
+
+test "P3 calls update and view stored in generic App fields" {
+    verify()
+}
+
+pub fn main() {
+    verify()
+}

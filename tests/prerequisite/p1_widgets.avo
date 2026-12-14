@@ -1,0 +1,16 @@
+pub struct Node<M> {
+    pub count: i64
+    pub message: M?
+}
+
+pub fn text<M>(label: str) -> Node<M> {
+    return Node<M> { count: label.len(), message: none }
+}
+
+pub fn button<M>(message: M) -> Node<M> {
+    return Node<M> { count: 1, message: Some(message) }
+}
+
+pub fn column<M>(children: [Node<M>]) -> Node<M> {
+    return Node<M> { count: children.len(), message: none }
+}

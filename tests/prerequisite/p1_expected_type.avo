@@ -1,0 +1,24 @@
+use p1_widgets as ui
+
+enum Msg {
+    Increment
+}
+
+fn view() -> ui.Node<Msg> {
+    return ui.column([ui.text("Count"), ui.button(Msg.Increment)])
+}
+
+fn verify() {
+    let label: ui.Node<Msg> = ui.text("Count")
+    assert label.count == 5
+    let root = view()
+    assert root.count == 2
+}
+
+test "P1 infers widget message types from annotations and nested return expressions" {
+    verify()
+}
+
+pub fn main() {
+    verify()
+}

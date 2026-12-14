@@ -1,0 +1,12 @@
+pub struct Button {
+    pub width: i64 = 16
+}
+
+pub struct Node<M> {
+    pub width: i64
+    pub message: M
+}
+
+pub fn button<M>(label: str, message: M, props: Button = Button {}) -> Node<M> {
+    return Node<M> { width: props.width, message: message }
+}

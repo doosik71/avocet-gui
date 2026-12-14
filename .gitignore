@@ -1,0 +1,14 @@
+*.snap.new
+
+/.venv/
+/commit_message.txt
+/docs/*.pdf
+/PROMPTS.md
+/target/
+__pycache__/
+
+# Release archives produced by tools/package-release.py
+/dist/
+
+# Lockfiles `avocet` writes next to workspace test fixtures.
+tests/workspaces/**/Avocet.lock

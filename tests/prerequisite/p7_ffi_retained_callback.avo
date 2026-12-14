@@ -1,0 +1,32 @@
+use c "feature_probe.h" as probe
+
+fn make_handler() -> fn(i64) -> i64 {
+    let offsets: [i64] = [10, 2]
+    return |value: i64| value + offsets[0] + offsets[1]
+}
+
+fn verify() {
+    let callback: ffi.Callback<fn(i64) -> i64> = ffi.callback(make_handler())
+    defer callback.release()
+    let registered = ffi {
+        probe.probe_register(callback, 1)
+    }
+    defer ffi {
+        probe.probe_unregister()
+    }
+    assert registered == 1
+    assert ffi {
+        probe.probe_dispatch(30)
+    } == 42
+    assert ffi {
+        probe.probe_dispatch(5)
+    } == 17
+}
+
+test "P7 C invokes an owned callback after registration returns" {
+    verify()
+}
+
+pub fn main() {
+    verify()
+}
