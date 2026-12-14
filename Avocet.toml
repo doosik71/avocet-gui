@@ -1,6 +1,8 @@
 [package]
-name = "Avocet GUI"
-version = "0.1.0"
+name = "gui"
+version = "0.0.1"
 edition = "2026"
+entry = "src/lib.avo"
+exports = ["cmd", "layout", "ui", "window"]
 
 [dependencies]

@@ -16,6 +16,7 @@
 
 상태(`Counter`), 메시지(`Msg`), 상태 갱신(`update`), 화면 선언(`view`)으로 앱을 구성합니다.
 
+<!-- avocet:typecheck -->
 ```avocet
 use gui
 use gui.ui
@@ -226,9 +227,28 @@ avocet-gui/
 
 빌드 명령은 `native/` 계층이 생기는 [M2](docs/milestone.md#m2-창과-이벤트-v020)에서 확정합니다.
 
+## 개발 검사
+
+M0에서 먼저 선언한 카운터 예제용 API를 Windows와 Linux에서 검사합니다. 저장소 루트에서 다음 명령을 실행합니다. 검사 도구에는 Node.js 24가 필요하며 CI는 Avocet `v0.1.0` 소스를 사용합니다.
+
+```sh
+avocet fmt --check src tests
+avocet check
+avocet test
+avocet test tests/local_dependency
+node --test tools/api-snapshot.test.mjs
+node tools/api-snapshot.mjs --check
+node tools/check-readme.mjs
+```
+
+- API 스냅숏은 [`api/gui.api`](api/gui.api)에 저장합니다. 기존 항목의 변경·삭제는 검사에 실패하고 새 항목의 추가는 통과합니다. 승인된 기준 변경은 `node tools/api-snapshot.mjs --write`로 반영합니다. 현재 스냅숏은 M0의 기준이며 전체 API는 M1에서 확정합니다.
+- README 검사는 표시된 카운터 예제를 `target/` 아래의 별도 소비자 패키지에서 타입 검사합니다. 복사한 라이브러리의 공개 `extern` 함수는 호출 시 즉시 종료합니다. P4 진단을 받으면 해당 버튼 호출에 props를 명시해 다시 검사합니다. 카운터 진입점에서 알려진 네이티브 코드 생성 제한(E4017)이 나오면 이를 표시하고 `avocet doc`으로 타입 검사 결과를 확인합니다.
+- 컴파일러 버전별 지원 여부는 `avocet test --manifest-path tests/prerequisite/Avocet.toml`로 검사합니다. [선행 조건 테스트 안내](tests/prerequisite/README.md)
+
 ## 문서
 
 - [마일스톤과 버전 계획](docs/milestone.md)
+- [API 변경 RFC 작성 규칙](docs/rfcs/README.md)
 - [Avocet 언어 명세](https://github.com/doosik71/avocet/blob/main/docs/spec/avocet-spec.ko.md)
 - [Avocet 제로 코스트 FFI (RFC-0004)](https://github.com/doosik71/avocet/blob/main/docs/rfcs/0004-zero-cost-ffi.md)
 

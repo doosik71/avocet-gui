@@ -1,0 +1,7 @@
+/// A side effect returned by an application's update function.
+pub struct Cmd<M> {
+    message: M?
+}
+
+/// Creates a command with no side effect.
+pub extern fn empty<M>() -> Cmd<M>

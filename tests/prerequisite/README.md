@@ -1,16 +1,28 @@
 # Avocet 컴파일러 선행 조건 테스트
 
-[마일스톤의 Avocet 선행 조건](../../docs/milestone.md#avocet-선행-조건)을 기능별로 확인합니다. 저장소 루트에서 아래 명령을 실행하기 전에 `avocet --version`으로 검사할 컴파일러를 확인합니다. 각 실행의 종료 코드가 0이고 결과 검증이 모두 통과하면 해당 경로에서 기능을 사용할 수 있습니다.
+[마일스톤의 Avocet 선행 조건](../../docs/milestone.md#avocet-선행-조건)을 `gui_prerequisite` 패키지에서 검사합니다. 저장소 루트에서 다음 명령으로 P1~P7을 실행합니다.
+
+```sh
+avocet test --manifest-path tests/prerequisite/Avocet.toml
+```
+
+Avocet, CMake, 호스트 C 컴파일러가 필요합니다. Windows에서는 MSVC x64 개발자 셸에서 실행합니다. 검사할 컴파일러는 `PATH`의 `avocet`을 사용하며, 다른 실행 파일을 검사하려면 `AVOCET` 환경 변수에 그 경로를 지정합니다.
+
+패키지의 테스트는 각 프로브를 별도 Avocet 프로세스로 실행하므로 한 파일의 컴파일 오류가 다른 프로브 실행을 막지 않습니다. P6·P7은 C 테스트 라이브러리 빌드를 공유합니다. C 빌드나 스칼라 FFI 대조 검사에 실패해 실행할 수 없는 항목은 `SKIP`으로 표시합니다. 모든 검사가 통과하면 종료 코드는 `0`입니다. 빌드 산출물과 실패 로그는 `tests/prerequisite/target/`에 저장됩니다.
+
+`--filter P1`을 추가하면 P1만 실행합니다. 기존 `node tools/test-prerequisites.mjs` 명령으로도 같은 패키지를 실행할 수 있습니다.
+
+아래 명령은 기능을 개별적으로 확인할 때 사용합니다.
 
 ## P1–P5 언어 기능
 
 | ID | 실행 명령 | 확인할 동작 |
 | --- | --- | --- |
-| P1 | `avocet test tests/prerequisite/p1_expected_type.avo` | 타입 주석과 반환 타입에서 가져온 기대 타입으로 다른 모듈의 위젯 호출과 중첩 리스트 원소의 메시지 타입을 추론한다. |
-| P2 | `avocet test tests/prerequisite/p2_indirect_call.avo` | 열거형 페이로드와 구조체 필드를 간접 호출에서 올바르게 전달한다. |
-| P3 | `avocet test tests/prerequisite/p3_function_fields.avo` | 제네릭 `App<S, M>`의 `update`와 `view`를 호출해서 메시지를 처리하고 상태와 화면 값을 갱신한다. |
-| P4 | `avocet test tests/prerequisite/p4_module_defaults.avo` | 다른 모듈의 `button<M>(label, message, props)`에서 생략한 props에는 기본값, 명시한 props에는 지정한 값이 들어간다. |
-| P5 | `avocet test tests/prerequisite/p5_list_field_default.avo` | 제네릭 노드의 빈 자식 리스트와 일반 구조체의 비어 있지 않은 리스트가 필드 기본값으로 초기화된다. |
+| P1 | `avocet test tests/prerequisite/src/p1_expected_type.avo` | 타입 주석과 반환 타입에서 가져온 기대 타입으로 다른 모듈의 위젯 호출과 중첩 리스트 원소의 메시지 타입을 추론한다. |
+| P2 | `avocet test tests/prerequisite/src/p2_indirect_call.avo` | 열거형 페이로드와 구조체 필드를 간접 호출에서 올바르게 전달한다. |
+| P3 | `avocet test tests/prerequisite/src/p3_function_fields.avo` | 제네릭 `App<S, M>`의 `update`와 `view`를 호출해서 메시지를 처리하고 상태와 화면 값을 갱신한다. |
+| P4 | `avocet test tests/prerequisite/src/p4_module_defaults.avo` | 다른 모듈의 `button<M>(label, message, props)`에서 생략한 props에는 기본값, 명시한 props에는 지정한 값이 들어간다. |
+| P5 | `avocet test tests/prerequisite/src/p5_list_field_default.avo` | 제네릭 노드의 빈 자식 리스트와 일반 구조체의 비어 있지 않은 리스트가 필드 기본값으로 초기화된다. |
 
 `avocet test`는 JIT에서 실행합니다. 같은 명령에서 `test`를 `run`으로 바꾸면 네이티브 실행 파일에서도 같은 검증을 수행합니다. 항목을 하나씩 실행하면 앞 항목에서 컴파일 오류가 나더라도 뒤 항목을 확인할 수 있습니다.
 
@@ -48,9 +60,9 @@ avocet run target/avocet-features/app
 ```sh
 cd target/avocet-features
 avocet test binding/src/lib.avo -I binding/native/include -L binding/native/build/lib -l avocet_gui_feature_ffi
-avocet test ../../tests/prerequisite/p7_ffi_list.avo -I binding/native/include -L binding/native/build/lib -l avocet_gui_feature_ffi
-avocet test ../../tests/prerequisite/p7_ffi_struct_value.avo -I binding/native/include -L binding/native/build/lib -l avocet_gui_feature_ffi
-avocet test ../../tests/prerequisite/p7_ffi_retained_callback.avo -I binding/native/include -L binding/native/build/lib -l avocet_gui_feature_ffi
+avocet test ../../tests/prerequisite/src/p7_ffi_list.avo -I binding/native/include -L binding/native/build/lib -l avocet_gui_feature_ffi
+avocet test ../../tests/prerequisite/src/p7_ffi_struct_value.avo -I binding/native/include -L binding/native/build/lib -l avocet_gui_feature_ffi
+avocet test ../../tests/prerequisite/src/p7_ffi_retained_callback.avo -I binding/native/include -L binding/native/build/lib -l avocet_gui_feature_ffi
 ```
 
 - 리스트는 C에서 읽고 수정한 값, 수정 전 공유본, 빈 리스트를 검사합니다.

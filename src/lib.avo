@@ -1,0 +1,26 @@
+use cmd
+use ui
+use window
+
+/// A declarative application and its initial window options.
+pub struct App<S, M> {
+    pub state: S
+    pub update: fn(S, M) -> (S, cmd.Cmd<M>)
+    pub view: fn(S) -> ui.Node<M>
+    pub window: window.WindowOptions = window.WindowOptions {}
+}
+
+/// Categories of GUI failures. Leave a fallback branch when matching.
+pub enum ErrorKind {
+    Unsupported
+    Other
+}
+
+/// A GUI failure with a diagnostic message.
+pub struct GuiError {
+    pub kind: ErrorKind
+    pub message: str
+}
+
+/// Runs the application on the main thread.
+pub extern fn run<S, M>(app: App<S, M>) -> Result<(), GuiError>

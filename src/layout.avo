@@ -1,0 +1,7 @@
+/// Aligns a child within the space allocated by its container.
+pub enum Align {
+    Start
+    Center
+    End
+    Stretch
+}

@@ -1,0 +1,5 @@
+[package]
+name = "gui_prerequisite"
+version = "0.0.1"
+edition = "2026"
+entry = "src/suite.avo"

@@ -1,0 +1,45 @@
+use layout
+
+/// A declarative widget associated with the application's message type.
+pub struct Node<M> {
+    message: M?
+}
+
+/// Visual emphasis for interactive widgets.
+pub enum Variant {
+    Primary
+    Ghost
+}
+
+/// Text options. Size is measured in logical pixels.
+pub struct Text {
+    pub size: f32 = 14.0
+}
+
+/// Button options.
+pub struct Button {
+    pub variant: Variant = Variant.Primary
+}
+
+/// Horizontal container options. Gap is measured in logical pixels.
+pub struct Row {
+    pub gap: f32 = 0.0
+}
+
+/// Vertical container options. Gap is measured in logical pixels.
+pub struct Column {
+    pub gap: f32 = 0.0
+    pub align: layout.Align = layout.Align.Start
+}
+
+/// Displays plain text.
+pub extern fn text<M>(content: str, props: Text = Text {}) -> Node<M>
+
+/// Sends a message when pressed.
+pub extern fn button<M>(label: str, on_press: M, props: Button = Button {}) -> Node<M>
+
+/// Arranges children horizontally.
+pub extern fn row<M>(children: [Node<M>], props: Row = Row {}) -> Node<M>
+
+/// Arranges children vertically.
+pub extern fn column<M>(children: [Node<M>], props: Column = Column {}) -> Node<M>

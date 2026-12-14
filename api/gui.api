@@ -1,0 +1,40 @@
+gui.App	pub state: S
+gui.App	pub struct App<S, M>
+gui.App	pub update: fn(S, M) -> (S, gui.cmd.Cmd<M>)
+gui.App	pub view: fn(S) -> gui.ui.Node<M>
+gui.App	pub window: gui.window.WindowOptions = window.WindowOptions {}
+gui.ErrorKind	pub enum ErrorKind
+gui.ErrorKind	variant Other
+gui.ErrorKind	variant Unsupported
+gui.GuiError	pub kind: ErrorKind
+gui.GuiError	pub message: str
+gui.GuiError	pub struct GuiError
+gui.cmd.Cmd	pub struct Cmd<M>
+gui.cmd.empty	pub fn empty<M>() -> Cmd<M>
+gui.layout.Align	pub enum Align
+gui.layout.Align	variant Center
+gui.layout.Align	variant End
+gui.layout.Align	variant Start
+gui.layout.Align	variant Stretch
+gui.run	pub fn run<S, M>(app: App<S, M>) -> Result<(), GuiError>
+gui.ui.Button	pub struct Button
+gui.ui.Button	pub variant: Variant = Variant.Primary
+gui.ui.Column	pub align: gui.layout.Align = layout.Align.Start
+gui.ui.Column	pub gap: f32 = 0.0
+gui.ui.Column	pub struct Column
+gui.ui.Node	pub struct Node<M>
+gui.ui.Row	pub gap: f32 = 0.0
+gui.ui.Row	pub struct Row
+gui.ui.Text	pub size: f32 = 14.0
+gui.ui.Text	pub struct Text
+gui.ui.Variant	pub enum Variant
+gui.ui.Variant	variant Ghost
+gui.ui.Variant	variant Primary
+gui.ui.button	pub fn button<M>(label: str, on_press: M, props: Button = Button {}) -> Node<M>
+gui.ui.column	pub fn column<M>(children: [Node<M>], props: Column = Column {}) -> Node<M>
+gui.ui.row	pub fn row<M>(children: [Node<M>], props: Row = Row {}) -> Node<M>
+gui.ui.text	pub fn text<M>(content: str, props: Text = Text {}) -> Node<M>
+gui.window.WindowOptions	pub height: f32 = 600.0
+gui.window.WindowOptions	pub struct WindowOptions
+gui.window.WindowOptions	pub title: str = "Avocet"
+gui.window.WindowOptions	pub width: f32 = 800.0

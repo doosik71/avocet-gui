@@ -1,0 +1,6 @@
+use gui.ui
+
+test "a local dependency exposes gui.ui and its public fields" {
+    let options = ui.Text { size: 24.0 }
+    assert options.size == 24.0
+}

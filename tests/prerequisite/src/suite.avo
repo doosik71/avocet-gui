@@ -1,0 +1,130 @@
+use std.fs
+use std.path
+use std.process
+use std.time
+
+fn fixture(relative: str) -> str {
+    let source_dir = path.parent(std.env.args()[0]) ?? "src"
+    let directory = path.parent(source_dir) ?? "."
+    return path.join(directory, relative)
+}
+
+fn compiler() -> str {
+    return std.env.var("AVOCET") ?? "avocet"
+}
+
+async fn run_child(program: str, args: [str]) -> Result<process.ProcessOutput, str> {
+    return await process.run(program, args, none, 120000, 1048576)
+}
+
+fn read_saved_output(directory: str, file: str, bytes: [u8]) -> Result<str, str> {
+    fs.create_dir(directory)?
+    fs.write_bytes(file, bytes)?
+    return fs.read_text(file)
+}
+
+fn print_failure_output(label: str, stream: str, bytes: [u8]) {
+    if bytes.len == 0 {
+        return
+    }
+    let directory = fixture("target")
+    let file = path.join(directory, "{label}-{time.unix_ms()}.{stream}.log")
+    match read_saved_output(directory, file, bytes) {
+        Ok(contents) => std.io.eprintln(contents)
+        Err(error) => std.io.eprintln("{file}: {error}")
+    }
+}
+
+fn probe(label: str, program: str, args: [str]) -> bool {
+    match run_child(program, args) {
+        Ok(output) => {
+            if output.exit_code == 0 and output.signal == 0 {
+                println("{label}: PASS")
+                return true
+            }
+            std.io.eprintln("{label}: FAIL (exit {output.exit_code}, signal {output.signal})")
+            print_failure_output(label, "stdout", output.stdout)
+            print_failure_output(label, "stderr", output.stderr)
+        }
+        Err(error) => std.io.eprintln("{label}: FAIL ({error})")
+    }
+    return false
+}
+
+fn language_probe(label: str, file: str) -> bool {
+    return probe(label, compiler(), ["test", fixture("src/{file}")])
+}
+
+test "P1 expected type inference" {
+    assert language_probe("P1", "p1_expected_type.avo")
+}
+
+test "P2 indirect calls" {
+    assert language_probe("P2", "p2_indirect_call.avo")
+}
+
+test "P3 generic function fields" {
+    assert language_probe("P3", "p3_function_fields.avo")
+}
+
+test "P4 cross-module defaults" {
+    assert language_probe("P4", "p4_module_defaults.avo")
+}
+
+test "P5 list field defaults" {
+    assert language_probe("P5", "p5_list_field_default.avo")
+}
+
+fn reserve_native_stage() -> Result<str, str> {
+    let directory = fixture("target")
+    fs.create_dir(directory)?
+    let stage = path.join(directory, "native-{time.unix_ms()}")
+    fs.write_new("{stage}.lock", "")?
+    return Ok(stage)
+}
+
+fn build_native(stage: str) -> bool {
+    let native_dir = path.join(stage, "binding/native")
+    let build = path.join(native_dir, "build")
+    let copied = probe("C-copy", "cmake", ["-E", "copy_directory", fixture("p6_manifest_link"), stage])
+    if not copied {
+        return false
+    }
+    let configured = probe("C-configure", "cmake", ["-S", native_dir, "-B", build, "-DCMAKE_BUILD_TYPE=Release"])
+    return configured and probe("C-build", "cmake", ["--build", build, "--config", "Release"])
+}
+
+fn ffi_probe(label: str, file: str, stage: str) -> bool {
+    let include_dir = path.join(stage, "binding/native/include")
+    let lib_dir = path.join(stage, "binding/native/build/lib")
+    return probe(label, compiler(), ["test", file, "-I", include_dir, "-L", lib_dir, "-l", "avocet_gui_feature_ffi"])
+}
+
+fn native_probes(stage: str) -> bool {
+    if not build_native(stage) {
+        std.io.eprintln("P6 and P7: SKIP (native fixture build failed)")
+        return false
+    }
+    let linked = probe("P6", compiler(), ["run", path.join(stage, "app")])
+    let control = path.join(stage, "binding/src/lib.avo")
+    if not ffi_probe("C-scalar-control", control, stage) {
+        std.io.eprintln("P7: SKIP (C scalar control failed)")
+        return false
+    }
+    let list = ffi_probe("P7-list", fixture("src/p7_ffi_list.avo"), stage)
+    let value = ffi_probe("P7-struct", fixture("src/p7_ffi_struct_value.avo"), stage)
+    let callback = ffi_probe("P7-callback", fixture("src/p7_ffi_retained_callback.avo"), stage)
+    return linked and list and value and callback
+}
+
+test "P6 manifest linking and P7 C FFI" {
+    match reserve_native_stage() {
+        Ok(stage) => {
+            assert native_probes(stage)
+        }
+        Err(error) => {
+            std.io.eprintln("P6 and P7: SKIP ({error})")
+            assert false
+        }
+    }
+}

@@ -1,0 +1,13 @@
+/// Initial window options. Dimensions are measured in logical pixels.
+pub struct WindowOptions {
+    pub title: str = "Avocet"
+    pub width: f32 = 800.0
+    pub height: f32 = 600.0
+}
+
+test "initial window options provide a title and a positive size" {
+    let options = WindowOptions {}
+    assert options.title == "Avocet"
+    assert options.width > 0.0
+    assert options.height > 0.0
+}

@@ -48,7 +48,7 @@ P1·P4·P5는 우회 방법이 공개 API를 바꾸지 않습니다. Avocet이 �
 
 | 과제 | 대상 경로 | 완료 기준 |
 | :--- | :--- | :--- |
-| 패키지 매니페스트 정리: 패키지 이름(`gui` 제안. 현재 `Avocet GUI`), `entry = "src/lib.avo"`, `exports` 목록 | `Avocet.toml` | 다른 패키지에서 `use gui.ui`로 가져오는 로컬 의존성 테스트 통과 |
+| 패키지 매니페스트 정리: 패키지 이름 `gui`, `entry = "src/lib.avo"`, `exports` 목록 | `Avocet.toml` | 다른 패키지에서 `use gui.ui`로 가져오는 로컬 의존성 테스트 통과 |
 | 템플릿 `src/main.avo`를 라이브러리 진입 모듈 `src/lib.avo`로 교체 | `src/` | `avocet check` 통과 |
 | API 스냅숏 도구: `avocet doc` 출력에서 공개 시그니처를 정렬해 `api/gui.api`로 저장·비교 | `tools/`, `api/` | 선언 변경·삭제 시 실패, 추가 시 통과를 확인하는 테스트 |
 | API 타입 검사 도구: `extern fn`을 즉시 중단하는 임시 본문으로 바꾼 사본을 만들어 예제 코드를 `avocet check`로 검사. 사본은 `target/`에만 생성하고 배포하지 않음 | `tools/` | README 예제를 검사해 P4 외의 오류가 없음 |
@@ -169,7 +169,6 @@ Release 빌드, GPU 렌더러 기준이며 M6에서 측정 환경과 함께 기�
 
 | 항목 | 선택지 | 결정 시점 |
 | :--- | :--- | :--- |
-| 패키지 이름 | `gui`(제안), `avocet_gui` | M0 |
 | CPU 래스터라이저·이미지 디코더 | 자체 구현, Apache-2.0 호환 라이브러리 | M3 |
 | Windows IME | IMM32 먼저, TSF 먼저 | M5 |
 | Linux GPU 대체 경로 | CPU 경로만, OpenGL ES 3 추가 | M6 |

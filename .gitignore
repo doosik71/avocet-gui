@@ -5,6 +5,9 @@
 /docs/*.pdf
 /PROMPTS.md
 /target/
+/tests/local_dependency/Avocet.lock
+/tests/prerequisite/Avocet.lock
+/tests/prerequisite/target/
 __pycache__/
 
 # Release archives produced by tools/package-release.py

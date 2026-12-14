@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Check out Avocet v0.1.0
+        uses: actions/checkout@v6
+        with:
+          repository: doosik71/avocet
+          ref: 6b893a16370a2ba905f09b530e2b421d925be381
+          path: target/avocet-compiler
+          persist-credentials: false
+      - name: Build Avocet
+        shell: pwsh
+        working-directory: target/avocet-compiler
+        run: |
+          rustup toolchain install stable --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +stable build --locked --no-default-features --package avocet-cli --bin avocet
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          (Resolve-Path target/debug).Path >> $env:GITHUB_PATH
+      - name: Check package, API and README
+        shell: bash
+        run: |
+          avocet --version
+          avocet fmt --check src tests
+          avocet pkg lock --check
+          avocet check
+          avocet test
+          avocet test tests/local_dependency
+          node --test tools/api-snapshot.test.mjs
+          node tools/api-snapshot.mjs --check
+          node tools/check-readme.mjs

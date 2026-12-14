@@ -4,8 +4,8 @@
 lockfile_version = 1
 
 [[package]]
-name = "Avocet GUI"
-version = "0.1.0"
+name = "gui"
+version = "0.0.1"
 source = "path:."
-checksum = "sha256:e57b8b8809e2fdbb456227a6e8df3e7d4ce55e6c40fc8c417c9b40d69fc0cacd"
+checksum = "sha256:9463f508630eff791ffa709c46047ae7aef88d15478e691a249fcc556f7c80be"
 dependencies = []
