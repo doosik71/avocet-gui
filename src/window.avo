@@ -1,9 +1,87 @@
+use error
+use geom
+
+/// An opaque identity for an open window.
+pub struct WindowId {
+    value: i64
+}
+
 /// Initial window options. Dimensions are measured in logical pixels.
 pub struct WindowOptions {
     pub title: str = "Avocet"
     pub width: f32 = 800.0
     pub height: f32 = 600.0
+    pub min_size: geom.Size? = none
+    pub max_size: geom.Size? = none
+    pub resizable: bool = true
+    pub decorations: bool = true
+    pub visible: bool = true
+    pub fullscreen: bool = false
 }
+
+/// A monitor's name, logical desktop bounds, usable bounds, and physical pixels per logical pixel.
+pub struct Monitor {
+    pub name: str
+    pub bounds: geom.Rect
+    pub work_area: geom.Rect
+    pub scale: f32
+    pub primary: bool
+}
+
+/// Standard cursor shapes supplied by the operating system.
+pub enum Cursor {
+    Default
+    Pointer
+    Text
+    Crosshair
+    Move
+    ResizeHorizontal
+    ResizeVertical
+    ResizeDiagonalDown
+    ResizeDiagonalUp
+    NotAllowed
+    Wait
+    Hidden
+}
+
+/// Opens a window on the main thread, or returns an error if the platform rejects the options.
+pub extern fn open(options: WindowOptions) -> Result<WindowId, error.GuiError>
+
+/// Closes a window and releases its platform resources. A closed ID reports WindowClosed.
+pub extern fn close(id: WindowId) -> Result<(), error.GuiError>
+
+/// Sets the title of an open window.
+pub extern fn set_title(id: WindowId, title: str) -> Result<(), error.GuiError>
+
+/// Requests a positive client size in logical pixels.
+pub extern fn set_size(id: WindowId, size: geom.Size) -> Result<(), error.GuiError>
+
+/// Requests a desktop position in logical pixels. Unsupported compositors return Unsupported.
+pub extern fn set_position(id: WindowId, position: geom.Point) -> Result<(), error.GuiError>
+
+/// Enters or leaves fullscreen mode.
+pub extern fn set_fullscreen(id: WindowId, enabled: bool) -> Result<(), error.GuiError>
+
+/// Requests that an open window be minimized or restored.
+pub extern fn set_minimized(id: WindowId, enabled: bool) -> Result<(), error.GuiError>
+
+/// Shows or hides an open window.
+pub extern fn set_visible(id: WindowId, visible: bool) -> Result<(), error.GuiError>
+
+/// Returns whether the window currently receives keyboard input.
+pub extern fn is_focused(id: WindowId) -> Result<bool, error.GuiError>
+
+/// Returns physical pixels per logical pixel for an open window.
+pub extern fn scale_factor(id: WindowId) -> Result<f32, error.GuiError>
+
+/// Lists currently attached monitors.
+pub extern fn monitors() -> Result<[Monitor], error.GuiError>
+
+/// Selects the cursor for an open window.
+pub extern fn set_cursor(id: WindowId, cursor: Cursor) -> Result<(), error.GuiError>
+
+/// Positions the OS input method around a window-local logical rectangle.
+pub extern fn set_ime_area(id: WindowId, rect: geom.Rect) -> Result<(), error.GuiError>
 
 test "initial window options provide a title and a positive size" {
     let options = WindowOptions {}

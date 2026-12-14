@@ -1,0 +1,50 @@
+use gui
+use gui.cmd
+use gui.layout
+use gui.ui
+use gui.window
+
+struct Dashboard {
+    rows: [i64]
+    sort: ui.TableSort? = none
+}
+
+enum Msg {
+    Sort(ui.TableSort)
+}
+
+fn update(state: Dashboard, msg: Msg) -> (Dashboard, cmd.Cmd<Msg>) {
+    let mut next = state
+    match msg {
+        Msg.Sort(sort) => {
+            next.sort = Some(sort)
+            let ascending = next.rows.sorted()
+            next.rows = match sort.direction {
+                ui.SortDirection.Ascending => ascending
+                ui.SortDirection.Descending => ascending.reversed()
+            }
+        }
+    }
+    return (next, cmd.empty<Msg>())
+}
+
+fn view(state: Dashboard) -> ui.Node<Msg> {
+    let rows = state.rows
+    let columns = [ui.TableColumn { title: "Row", width: layout.Length.Pixels(100.0) }, ui.TableColumn { title: "Reading", sortable: true }]
+    return ui.table<Msg>(columns, rows.len(), |row, column| {
+        let value = if column == 0 {
+            row + 1
+        } else {
+            rows[row]
+        }
+        ui.text<Msg>("{value}", ui.Text {})
+    }, ui.Table<Msg> { sort: state.sort, on_sort: Some(ui.SortHandler<Msg> { send: |sort| Msg.Sort(sort) }), height: layout.Length.Fill(1.0) })
+}
+
+pub fn main() -> i32 {
+    let app = gui.App<Dashboard, Msg> { state: Dashboard { rows: [73, 18, 92, 41] }, update: update, view: view, window: window.WindowOptions { title: "Readings" } }
+    return match gui.run<Dashboard, Msg>(app) {
+        Ok(_) => 0
+        Err(_) => 1
+    }
+}

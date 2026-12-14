@@ -1,0 +1,14 @@
+use error
+use image
+
+/// Reads clipboard text, returning none when text is absent.
+pub extern fn read_text() -> Result<str?, error.GuiError>
+
+/// Replaces the clipboard contents with text.
+pub extern fn write_text(content: str) -> Result<(), error.GuiError>
+
+/// Reads a clipboard image, returning none when an image is absent.
+pub extern fn read_image() -> Result<image.Image?, error.GuiError>
+
+/// Replaces the clipboard contents with an image.
+pub extern fn write_image(content: image.Image) -> Result<(), error.GuiError>

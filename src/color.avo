@@ -1,0 +1,72 @@
+use geom
+
+/// A color with straight alpha and normalized sRGB channels in the range 0..1.
+pub struct Color {
+    pub r: f32 = 0.0
+    pub g: f32 = 0.0
+    pub b: f32 = 0.0
+    pub a: f32 = 1.0
+}
+
+/// A normalized gradient position and its sRGB color.
+pub struct Stop {
+    pub at: f32
+    pub color: Color
+}
+
+/// A linear or radial gradient. Provide stops in ascending position order.
+pub enum Gradient {
+    Linear { start: geom.Point, end: geom.Point, stops: [Stop] }
+    Radial { center: geom.Point, radius: f32, stops: [Stop] }
+}
+
+fn unit(value: f32) -> f32 {
+    if value < 0.0 {
+        return 0.0
+    }
+    if value > 1.0 {
+        return 1.0
+    }
+    return value
+}
+
+/// Creates an opaque color, clamping normalized sRGB channels to 0..1.
+pub fn rgb(r: f32, g: f32, b: f32) -> Color {
+    return rgba(r, g, b, 1.0)
+}
+
+/// Creates a straight-alpha color, clamping all normalized channels to 0..1.
+pub fn rgba(r: f32, g: f32, b: f32, a: f32) -> Color {
+    return Color { r: unit(r), g: unit(g), b: unit(b), a: unit(a) }
+}
+
+/// Creates an opaque sRGB color from packed RRGGBB bytes in the low 24 bits.
+pub fn hex(rrggbb: i64) -> Color {
+    let bytes = (rrggbb % 16777216 + 16777216) % 16777216
+    return rgb(f32(bytes / 65536) / 255.0, f32(bytes / 256 % 256) / 255.0, f32(bytes % 256) / 255.0)
+}
+
+/// Interpolates straight-alpha sRGB channels, clamping amount to 0..1.
+pub fn mix(from: Color, to: Color, amount: f32) -> Color {
+    let t = unit(amount)
+    return rgba(from.r + (to.r - from.r) * t, from.g + (to.g - from.g) * t, from.b + (to.b - from.b) * t, from.a + (to.a - from.a) * t)
+}
+
+test "rgb and rgba clamp normalized channels" {
+    let opaque = rgb(-1.0, 0.5, 2.0)
+    assert opaque.r == 0.0 and opaque.g == 0.5 and opaque.b == 1.0 and opaque.a == 1.0
+    assert rgba(0.0, 0.0, 0.0, -1.0).a == 0.0
+}
+
+test "hex reads packed RGB bytes and preserves opacity" {
+    let green = hex(65280)
+    assert green.r == 0.0 and green.g == 1.0 and green.b == 0.0 and green.a == 1.0
+}
+
+test "mix interpolates sRGB and alpha and clamps its amount" {
+    let from = rgba(0.0, 0.0, 1.0, 0.0)
+    let to = rgb(1.0, 0.0, 0.0)
+    let middle = mix(from, to, 0.5)
+    assert middle.r == 0.5 and middle.b == 0.5 and middle.a == 0.5
+    assert mix(from, to, 2.0).r == 1.0
+}

@@ -35,6 +35,17 @@ node tools/check-readme.mjs
 
 알려진 P4 기본 인자 진단을 받은 버튼 호출에는 사본에서 props를 명시해 다시 검사합니다. 알려진 네이티브 코드 생성 진단 `E4017`은 별도로 표시하고 `avocet doc`으로 타입 검사 결과를 확인합니다.
 
+## `check-design.mjs`
+
+`examples/design/`의 각 예제를 별도 소비자 패키지로 만들고 `avocet doc`으로 공개 API 사용 형태를 타입 검사합니다. 공개 `extern` 선언에 즉시 종료 본문을 붙이는 임시 라이브러리 사본을 공유합니다. 작업 파일과 문서 출력은 `target/api-design-*/`에 저장합니다.
+
+```sh
+node tools/check-design.mjs
+node tools/check-design.mjs target/review-examples
+```
+
+두 번째 명령은 검사할 `.avo` 파일이 담긴 별도 폴더를 지정하는 예입니다. 한 예제가 실패해도 나머지를 검사하고 최종 통과 수를 출력합니다.
+
 ## `test-prerequisites.mjs`
 
 Avocet 버전을 표시하고 `gui_prerequisite` 패키지의 P1~P7 검사를 실행하는 Node.js 진입점입니다. 패키지를 Avocet으로 직접 실행하는 명령도 사용할 수 있습니다. [패키지 매니페스트](../tests/prerequisite/Avocet.toml)

@@ -1,45 +1,918 @@
+use color
+use event
+use geom
+use gfx
+use image as img
 use layout
+use anim as motion
+use std.time
+use text as text_model
+use window as win
 
-/// A declarative widget associated with the application's message type.
+/// An opaque declarative widget value associated with the application's message type.
 pub struct Node<M> {
     message: M?
 }
 
-/// Visual emphasis for interactive widgets.
+/// Visual emphasis for interactive widgets and indicators.
 pub enum Variant {
     Primary
     Ghost
+    Neutral
+    Danger
 }
 
-/// Text options. Size is measured in logical pixels.
+/// Placement of an overlay relative to its anchor.
+pub enum Placement {
+    Above
+    Below
+    Left
+    Right
+}
+
+/// A tab header and its content.
+pub struct Tab<M> {
+    pub title: str
+    pub child: Node<M>
+}
+
+/// A tree row with an optional selection message and optional child rows.
+pub struct TreeItem<M> {
+    pub label: str
+    pub key: str? = none
+    pub on_select: M? = none
+    pub children: [TreeItem<M>]? = none
+    pub expanded: bool = false
+}
+
+/// An action or submenu in a menu.
+pub enum MenuItem<M> {
+    Action { label: str, message: M, enabled: bool }
+    Submenu { label: str, items: [MenuItem<M>] }
+    Separator
+}
+
+/// Header metadata and initial width for a resizable table column.
+pub struct TableColumn {
+    pub title: str
+    pub width: layout.Length = layout.Length.Auto
+    pub min_width: f32 = 0.0
+    pub resizable: bool = true
+    pub sortable: bool = false
+}
+
+/// The current sort order of a table column.
+pub enum SortDirection {
+    Ascending
+    Descending
+}
+
+/// The selected zero-based table column and its sort direction.
+pub struct TableSort {
+    pub column: i64
+    pub direction: SortDirection
+}
+
+/// Maps a table sort request to an application message.
+pub struct SortHandler<M> {
+    pub send: fn(TableSort) -> M
+}
+
+/// Maps the first split pane's new size ratio to an application message.
+pub struct ResizeHandler<M> {
+    pub send: fn(f32) -> M
+}
+
+/// A key combination and the message it sends when pressed.
+pub struct KeyBinding<M> {
+    pub key: event.Key
+    pub message: M
+    pub modifiers: event.Modifiers = event.Modifiers {}
+}
+
+/// Data available to a drag source or drop target.
+pub enum DragData {
+    Text(str)
+    Files([str])
+    Bytes { mime_type: str, bytes: [u8] }
+}
+
+/// The requested drag-and-drop operation.
+pub enum DragOperation {
+    Copy
+    Move
+    Link
+}
+
+/// A visual property selected for transition when a keyed node changes.
+pub enum AnimatedProperty {
+    All
+    Bounds
+    Color
+    Opacity
+}
+
+/// Plain text. Size is measured in logical pixels.
 pub struct Text {
+    pub key: str? = none
+    pub width: layout.Length = layout.Length.Auto
+    pub height: layout.Length = layout.Length.Auto
+    pub padding: geom.Insets = geom.Insets {}
+    pub margin: geom.Insets = geom.Insets {}
+    pub enabled: bool = true
+    pub visible: bool = true
+    pub tooltip: str? = none
+    pub label: str? = none
     pub size: f32 = 14.0
-}
-
-/// Button options.
-pub struct Button {
-    pub variant: Variant = Variant.Primary
-}
-
-/// Horizontal container options. Gap is measured in logical pixels.
-pub struct Row {
-    pub gap: f32 = 0.0
-}
-
-/// Vertical container options. Gap is measured in logical pixels.
-pub struct Column {
-    pub gap: f32 = 0.0
-    pub align: layout.Align = layout.Align.Start
+    pub wrap: bool = true
+    pub color: color.Color? = none
 }
 
 /// Displays plain text.
 pub extern fn text<M>(content: str, props: Text = Text {}) -> Node<M>
 
+/// Rich text layout options.
+pub struct RichText {
+    pub key: str? = none
+    pub width: layout.Length = layout.Length.Auto
+    pub height: layout.Length = layout.Length.Auto
+    pub padding: geom.Insets = geom.Insets {}
+    pub margin: geom.Insets = geom.Insets {}
+    pub enabled: bool = true
+    pub visible: bool = true
+    pub tooltip: str? = none
+    pub label: str? = none
+    pub wrap: bool = true
+}
+
+/// Displays rich text with per-span styling.
+pub extern fn rich_text<M>(spans: [text_model.Span], props: RichText = RichText {}) -> Node<M>
+
+/// Icon size and tint. Size is measured in logical pixels.
+pub struct Icon {
+    pub key: str? = none
+    pub width: layout.Length = layout.Length.Auto
+    pub height: layout.Length = layout.Length.Auto
+    pub padding: geom.Insets = geom.Insets {}
+    pub margin: geom.Insets = geom.Insets {}
+    pub enabled: bool = true
+    pub visible: bool = true
+    pub tooltip: str? = none
+    pub label: str? = none
+    pub size: f32 = 20.0
+    pub color: color.Color? = none
+}
+
+/// Displays a named theme icon.
+pub extern fn icon<M>(name: str, props: Icon = Icon {}) -> Node<M>
+
+/// Image layout options. Preserve the source aspect ratio when enabled.
+pub struct Image {
+    pub key: str? = none
+    pub width: layout.Length = layout.Length.Auto
+    pub height: layout.Length = layout.Length.Auto
+    pub padding: geom.Insets = geom.Insets {}
+    pub margin: geom.Insets = geom.Insets {}
+    pub enabled: bool = true
+    pub visible: bool = true
+    pub tooltip: str? = none
+    pub label: str? = none
+    pub preserve_aspect: bool = true
+}
+
+/// Displays an image.
+pub extern fn image<M>(source: img.Image, props: Image = Image {}) -> Node<M>
+
+/// Divider direction and thickness in logical pixels.
+pub struct Divider {
+    pub key: str? = none
+    pub width: layout.Length = layout.Length.Auto
+    pub height: layout.Length = layout.Length.Auto
+    pub padding: geom.Insets = geom.Insets {}
+    pub margin: geom.Insets = geom.Insets {}
+    pub enabled: bool = true
+    pub visible: bool = true
+    pub tooltip: str? = none
+    pub label: str? = none
+    pub axis: layout.Axis = layout.Axis.Horizontal
+    pub thickness: f32 = 1.0
+}
+
+/// Separates adjacent content.
+pub extern fn divider<M>(props: Divider = Divider {}) -> Node<M>
+
+/// Empty layout space sized by the common width and height fields.
+pub struct Spacer {
+    pub key: str? = none
+    pub width: layout.Length = layout.Length.Auto
+    pub height: layout.Length = layout.Length.Auto
+    pub padding: geom.Insets = geom.Insets {}
+    pub margin: geom.Insets = geom.Insets {}
+    pub enabled: bool = true
+    pub visible: bool = true
+    pub tooltip: str? = none
+    pub label: str? = none
+}
+
+/// Inserts flexible or fixed empty space.
+pub extern fn spacer<M>(props: Spacer = Spacer {}) -> Node<M>
+
+/// Text button options.
+pub struct Button {
+    pub key: str? = none
+    pub width: layout.Length = layout.Length.Auto
+    pub height: layout.Length = layout.Length.Auto
+    pub padding: geom.Insets = geom.Insets {}
+    pub margin: geom.Insets = geom.Insets {}
+    pub enabled: bool = true
+    pub visible: bool = true
+    pub tooltip: str? = none
+    pub label: str? = none
+    pub variant: Variant = Variant.Primary
+}
+
 /// Sends a message when pressed.
 pub extern fn button<M>(label: str, on_press: M, props: Button = Button {}) -> Node<M>
+
+/// Icon button options. Use label to name an icon-only control.
+pub struct IconButton {
+    pub key: str? = none
+    pub width: layout.Length = layout.Length.Auto
+    pub height: layout.Length = layout.Length.Auto
+    pub padding: geom.Insets = geom.Insets {}
+    pub margin: geom.Insets = geom.Insets {}
+    pub enabled: bool = true
+    pub visible: bool = true
+    pub tooltip: str? = none
+    pub label: str? = none
+    pub variant: Variant = Variant.Primary
+}
+
+/// Displays an icon and sends a message when pressed.
+pub extern fn icon_button<M>(icon: str, on_press: M, props: IconButton = IconButton {}) -> Node<M>
+
+/// Checkbox options.
+pub struct Checkbox {
+    pub key: str? = none
+    pub width: layout.Length = layout.Length.Auto
+    pub height: layout.Length = layout.Length.Auto
+    pub padding: geom.Insets = geom.Insets {}
+    pub margin: geom.Insets = geom.Insets {}
+    pub enabled: bool = true
+    pub visible: bool = true
+    pub tooltip: str? = none
+    pub label: str? = none
+}
+
+/// Shows a checked state and maps changes to messages.
+pub extern fn checkbox<M>(label: str, checked: bool, on_change: fn(bool) -> M, props: Checkbox = Checkbox {}) -> Node<M>
+
+/// Switch options.
+pub struct Switch {
+    pub key: str? = none
+    pub width: layout.Length = layout.Length.Auto
+    pub height: layout.Length = layout.Length.Auto
+    pub padding: geom.Insets = geom.Insets {}
+    pub margin: geom.Insets = geom.Insets {}
+    pub enabled: bool = true
+    pub visible: bool = true
+    pub tooltip: str? = none
+    pub label: str? = none
+}
+
+/// Shows an on or off state and maps changes to messages.
+pub extern fn switch<M>(label: str, checked: bool, on_change: fn(bool) -> M, props: Switch = Switch {}) -> Node<M>
+
+/// Radio button options. The application owns group selection.
+pub struct Radio {
+    pub key: str? = none
+    pub width: layout.Length = layout.Length.Auto
+    pub height: layout.Length = layout.Length.Auto
+    pub padding: geom.Insets = geom.Insets {}
+    pub margin: geom.Insets = geom.Insets {}
+    pub enabled: bool = true
+    pub visible: bool = true
+    pub tooltip: str? = none
+    pub label: str? = none
+}
+
+/// Sends a message when a radio button is selected.
+pub extern fn radio<M>(label: str, selected: bool, on_select: M, props: Radio = Radio {}) -> Node<M>
+
+/// Slider bounds and optional increment. A missing step permits continuous values.
+pub struct Slider {
+    pub key: str? = none
+    pub width: layout.Length = layout.Length.Auto
+    pub height: layout.Length = layout.Length.Auto
+    pub padding: geom.Insets = geom.Insets {}
+    pub margin: geom.Insets = geom.Insets {}
+    pub enabled: bool = true
+    pub visible: bool = true
+    pub tooltip: str? = none
+    pub label: str? = none
+    pub min: f32 = 0.0
+    pub max: f32 = 1.0
+    pub step: f32? = none
+}
+
+/// Maps slider changes within the configured bounds to messages.
+pub extern fn slider<M>(value: f32, on_change: fn(f32) -> M, props: Slider = Slider {}) -> Node<M>
+
+/// Single-line text input options. A secret input masks its displayed value.
+pub struct TextInput {
+    pub key: str? = none
+    pub width: layout.Length = layout.Length.Auto
+    pub height: layout.Length = layout.Length.Auto
+    pub padding: geom.Insets = geom.Insets {}
+    pub margin: geom.Insets = geom.Insets {}
+    pub enabled: bool = true
+    pub visible: bool = true
+    pub tooltip: str? = none
+    pub label: str? = none
+    pub placeholder: str = ""
+    pub secret: bool = false
+}
+
+/// Maps edits to messages containing the full new value.
+pub extern fn text_input<M>(value: str, on_change: fn(str) -> M, props: TextInput = TextInput {}) -> Node<M>
+
+/// Multiline text input options.
+pub struct TextArea {
+    pub key: str? = none
+    pub width: layout.Length = layout.Length.Auto
+    pub height: layout.Length = layout.Length.Auto
+    pub padding: geom.Insets = geom.Insets {}
+    pub margin: geom.Insets = geom.Insets {}
+    pub enabled: bool = true
+    pub visible: bool = true
+    pub tooltip: str? = none
+    pub label: str? = none
+    pub placeholder: str = ""
+    pub wrap: bool = true
+}
+
+/// Maps multiline edits to messages containing the full new value.
+pub extern fn text_area<M>(value: str, on_change: fn(str) -> M, props: TextArea = TextArea {}) -> Node<M>
+
+/// Optional number bounds and positive increment for stepping.
+pub struct NumberInput {
+    pub key: str? = none
+    pub width: layout.Length = layout.Length.Auto
+    pub height: layout.Length = layout.Length.Auto
+    pub padding: geom.Insets = geom.Insets {}
+    pub margin: geom.Insets = geom.Insets {}
+    pub enabled: bool = true
+    pub visible: bool = true
+    pub tooltip: str? = none
+    pub label: str? = none
+    pub min: f32? = none
+    pub max: f32? = none
+    pub step: f32 = 1.0
+}
+
+/// Maps valid number edits to messages.
+pub extern fn number_input<M>(value: f32, on_change: fn(f32) -> M, props: NumberInput = NumberInput {}) -> Node<M>
+
+/// Choice list options. Selection indices are zero-based.
+pub struct Select {
+    pub key: str? = none
+    pub width: layout.Length = layout.Length.Auto
+    pub height: layout.Length = layout.Length.Auto
+    pub padding: geom.Insets = geom.Insets {}
+    pub margin: geom.Insets = geom.Insets {}
+    pub enabled: bool = true
+    pub visible: bool = true
+    pub tooltip: str? = none
+    pub label: str? = none
+    pub placeholder: str = ""
+}
+
+/// Maps a selected option index to a message.
+pub extern fn select<M>(options: [str], selected: i64?, on_select: fn(i64) -> M, props: Select = Select {}) -> Node<M>
+
+/// Editable choice list options.
+pub struct ComboBox {
+    pub key: str? = none
+    pub width: layout.Length = layout.Length.Auto
+    pub height: layout.Length = layout.Length.Auto
+    pub padding: geom.Insets = geom.Insets {}
+    pub margin: geom.Insets = geom.Insets {}
+    pub enabled: bool = true
+    pub visible: bool = true
+    pub tooltip: str? = none
+    pub label: str? = none
+    pub placeholder: str = ""
+}
+
+/// Maps edits and chosen option text to messages.
+pub extern fn combo_box<M>(options: [str], value: str, on_change: fn(str) -> M, props: ComboBox = ComboBox {}) -> Node<M>
+
+/// Progress indicator options.
+pub struct Progress {
+    pub key: str? = none
+    pub width: layout.Length = layout.Length.Auto
+    pub height: layout.Length = layout.Length.Auto
+    pub padding: geom.Insets = geom.Insets {}
+    pub margin: geom.Insets = geom.Insets {}
+    pub enabled: bool = true
+    pub visible: bool = true
+    pub tooltip: str? = none
+    pub label: str? = none
+}
+
+/// Displays determinate progress clamped to the range 0..1.
+pub extern fn progress<M>(fraction: f32, props: Progress = Progress {}) -> Node<M>
+
+/// Indeterminate indicator options. Size is measured in logical pixels.
+pub struct Spinner {
+    pub key: str? = none
+    pub width: layout.Length = layout.Length.Auto
+    pub height: layout.Length = layout.Length.Auto
+    pub padding: geom.Insets = geom.Insets {}
+    pub margin: geom.Insets = geom.Insets {}
+    pub enabled: bool = true
+    pub visible: bool = true
+    pub tooltip: str? = none
+    pub label: str? = none
+    pub size: f32 = 20.0
+}
+
+/// Displays indeterminate activity.
+pub extern fn spinner<M>(props: Spinner = Spinner {}) -> Node<M>
+
+/// Badge appearance options.
+pub struct Badge {
+    pub key: str? = none
+    pub width: layout.Length = layout.Length.Auto
+    pub height: layout.Length = layout.Length.Auto
+    pub padding: geom.Insets = geom.Insets {}
+    pub margin: geom.Insets = geom.Insets {}
+    pub enabled: bool = true
+    pub visible: bool = true
+    pub tooltip: str? = none
+    pub label: str? = none
+    pub variant: Variant = Variant.Neutral
+}
+
+/// Displays a compact status label.
+pub extern fn badge<M>(content: str, props: Badge = Badge {}) -> Node<M>
+
+/// Horizontal container options. Gap is measured in logical pixels.
+pub struct Row {
+    pub key: str? = none
+    pub width: layout.Length = layout.Length.Auto
+    pub height: layout.Length = layout.Length.Auto
+    pub padding: geom.Insets = geom.Insets {}
+    pub margin: geom.Insets = geom.Insets {}
+    pub enabled: bool = true
+    pub visible: bool = true
+    pub tooltip: str? = none
+    pub label: str? = none
+    pub gap: f32 = 0.0
+    pub align: layout.Align = layout.Align.Start
+    pub justify: layout.Justify = layout.Justify.Start
+}
 
 /// Arranges children horizontally.
 pub extern fn row<M>(children: [Node<M>], props: Row = Row {}) -> Node<M>
 
+/// Vertical container options. Gap is measured in logical pixels.
+pub struct Column {
+    pub key: str? = none
+    pub width: layout.Length = layout.Length.Auto
+    pub height: layout.Length = layout.Length.Auto
+    pub padding: geom.Insets = geom.Insets {}
+    pub margin: geom.Insets = geom.Insets {}
+    pub enabled: bool = true
+    pub visible: bool = true
+    pub tooltip: str? = none
+    pub label: str? = none
+    pub gap: f32 = 0.0
+    pub align: layout.Align = layout.Align.Start
+    pub justify: layout.Justify = layout.Justify.Start
+}
+
 /// Arranges children vertically.
 pub extern fn column<M>(children: [Node<M>], props: Column = Column {}) -> Node<M>
+
+/// Overlay alignment on both axes.
+pub struct Stack {
+    pub key: str? = none
+    pub width: layout.Length = layout.Length.Auto
+    pub height: layout.Length = layout.Length.Auto
+    pub padding: geom.Insets = geom.Insets {}
+    pub margin: geom.Insets = geom.Insets {}
+    pub enabled: bool = true
+    pub visible: bool = true
+    pub tooltip: str? = none
+    pub label: str? = none
+    pub horizontal: layout.Align = layout.Align.Start
+    pub vertical: layout.Align = layout.Align.Start
+}
+
+/// Overlays children in list order from back to front.
+pub extern fn stack<M>(children: [Node<M>], props: Stack = Stack {}) -> Node<M>
+
+/// Grid spacing in logical pixels. Missing rows are sized by content.
+pub struct Grid {
+    pub key: str? = none
+    pub width: layout.Length = layout.Length.Auto
+    pub height: layout.Length = layout.Length.Auto
+    pub padding: geom.Insets = geom.Insets {}
+    pub margin: geom.Insets = geom.Insets {}
+    pub enabled: bool = true
+    pub visible: bool = true
+    pub tooltip: str? = none
+    pub label: str? = none
+    pub rows: [layout.Track]? = none
+    pub row_gap: f32 = 0.0
+    pub column_gap: f32 = 0.0
+}
+
+/// Places children in row-major order across the supplied columns.
+pub extern fn grid<M>(children: [Node<M>], columns: [layout.Track], props: Grid = Grid {}) -> Node<M>
+
+/// Wrapping container options. Spacing is measured in logical pixels.
+pub struct Wrap {
+    pub key: str? = none
+    pub width: layout.Length = layout.Length.Auto
+    pub height: layout.Length = layout.Length.Auto
+    pub padding: geom.Insets = geom.Insets {}
+    pub margin: geom.Insets = geom.Insets {}
+    pub enabled: bool = true
+    pub visible: bool = true
+    pub tooltip: str? = none
+    pub label: str? = none
+    pub axis: layout.Axis = layout.Axis.Horizontal
+    pub gap: f32 = 0.0
+    pub line_gap: f32 = 0.0
+    pub align: layout.Align = layout.Align.Start
+}
+
+/// Places children in lines that wrap at the available extent.
+pub extern fn wrap<M>(children: [Node<M>], props: Wrap = Wrap {}) -> Node<M>
+
+/// Scrollable viewport options. Use a stable key to retain the offset across updates.
+pub struct Scroll {
+    pub key: str? = none
+    pub width: layout.Length = layout.Length.Auto
+    pub height: layout.Length = layout.Length.Auto
+    pub padding: geom.Insets = geom.Insets {}
+    pub margin: geom.Insets = geom.Insets {}
+    pub enabled: bool = true
+    pub visible: bool = true
+    pub tooltip: str? = none
+    pub label: str? = none
+    pub axis: layout.Axis = layout.Axis.Vertical
+    pub show_scrollbar: bool = true
+}
+
+/// Clips a child to a viewport and scrolls it on the chosen axis.
+pub extern fn scroll<M>(child: Node<M>, props: Scroll = Scroll {}) -> Node<M>
+
+/// Container decoration options. Corner radius is measured in logical pixels.
+pub struct Container {
+    pub key: str? = none
+    pub width: layout.Length = layout.Length.Auto
+    pub height: layout.Length = layout.Length.Auto
+    pub padding: geom.Insets = geom.Insets {}
+    pub margin: geom.Insets = geom.Insets {}
+    pub enabled: bool = true
+    pub visible: bool = true
+    pub tooltip: str? = none
+    pub label: str? = none
+    pub background: color.Color? = none
+    pub border: color.Color? = none
+    pub corner_radius: f32 = 0.0
+}
+
+/// Adds layout and decoration around one child.
+pub extern fn container<M>(child: Node<M>, props: Container = Container {}) -> Node<M>
+
+/// Themed card options.
+pub struct Card {
+    pub key: str? = none
+    pub width: layout.Length = layout.Length.Auto
+    pub height: layout.Length = layout.Length.Auto
+    pub padding: geom.Insets = geom.Insets {}
+    pub margin: geom.Insets = geom.Insets {}
+    pub enabled: bool = true
+    pub visible: bool = true
+    pub tooltip: str? = none
+    pub label: str? = none
+    pub elevated: bool = false
+}
+
+/// Displays one child on a themed surface.
+pub extern fn card<M>(child: Node<M>, props: Card = Card {}) -> Node<M>
+
+/// Tabs options. The active index is zero-based.
+pub struct Tabs {
+    pub key: str? = none
+    pub width: layout.Length = layout.Length.Auto
+    pub height: layout.Length = layout.Length.Auto
+    pub padding: geom.Insets = geom.Insets {}
+    pub margin: geom.Insets = geom.Insets {}
+    pub enabled: bool = true
+    pub visible: bool = true
+    pub tooltip: str? = none
+    pub label: str? = none
+}
+
+/// Shows the active tab and maps tab selection to messages.
+pub extern fn tabs<M>(tabs: [Tab<M>], active: i64, on_select: fn(i64) -> M, props: Tabs = Tabs {}) -> Node<M>
+
+/// Split-pane options. Ratio is the first pane share from 0..1.
+pub struct Split<M> {
+    pub key: str? = none
+    pub width: layout.Length = layout.Length.Auto
+    pub height: layout.Length = layout.Length.Auto
+    pub padding: geom.Insets = geom.Insets {}
+    pub margin: geom.Insets = geom.Insets {}
+    pub enabled: bool = true
+    pub visible: bool = true
+    pub tooltip: str? = none
+    pub label: str? = none
+    pub axis: layout.Axis = layout.Axis.Horizontal
+    pub ratio: f32 = 0.5
+    pub on_resize: ResizeHandler<M>? = none
+}
+
+/// Shows two panes with a draggable divider.
+pub extern fn split<M>(first: Node<M>, second: Node<M>, props: Split<M> = Split<M> {}) -> Node<M>
+
+/// Hierarchical view options.
+pub struct Tree {
+    pub key: str? = none
+    pub width: layout.Length = layout.Length.Auto
+    pub height: layout.Length = layout.Length.Auto
+    pub padding: geom.Insets = geom.Insets {}
+    pub margin: geom.Insets = geom.Insets {}
+    pub enabled: bool = true
+    pub visible: bool = true
+    pub tooltip: str? = none
+    pub label: str? = none
+    pub indent: f32 = 16.0
+}
+
+/// Displays a tree with selectable nodes and expandable children.
+pub extern fn tree<M>(items: [TreeItem<M>], props: Tree = Tree {}) -> Node<M>
+
+/// Menu bar options.
+pub struct MenuBar {
+    pub key: str? = none
+    pub width: layout.Length = layout.Length.Auto
+    pub height: layout.Length = layout.Length.Auto
+    pub padding: geom.Insets = geom.Insets {}
+    pub margin: geom.Insets = geom.Insets {}
+    pub enabled: bool = true
+    pub visible: bool = true
+    pub tooltip: str? = none
+    pub label: str? = none
+}
+
+/// Displays menus whose actions send messages.
+pub extern fn menu_bar<M>(items: [MenuItem<M>], props: MenuBar = MenuBar {}) -> Node<M>
+
+/// Context menu options.
+pub struct ContextMenu {
+    pub key: str? = none
+    pub width: layout.Length = layout.Length.Auto
+    pub height: layout.Length = layout.Length.Auto
+    pub padding: geom.Insets = geom.Insets {}
+    pub margin: geom.Insets = geom.Insets {}
+    pub enabled: bool = true
+    pub visible: bool = true
+    pub tooltip: str? = none
+    pub label: str? = none
+}
+
+/// Attaches an action menu to a secondary click or equivalent keyboard invocation.
+pub extern fn context_menu<M>(child: Node<M>, items: [MenuItem<M>], props: ContextMenu = ContextMenu {}) -> Node<M>
+
+/// Anchored overlay options. A dismissal can emit a message.
+pub struct Popover<M> {
+    pub key: str? = none
+    pub width: layout.Length = layout.Length.Auto
+    pub height: layout.Length = layout.Length.Auto
+    pub padding: geom.Insets = geom.Insets {}
+    pub margin: geom.Insets = geom.Insets {}
+    pub enabled: bool = true
+    pub visible: bool = true
+    pub tooltip: str? = none
+    pub label: str? = none
+    pub open: bool = false
+    pub placement: Placement = Placement.Below
+    pub on_dismiss: M? = none
+}
+
+/// Displays content relative to an anchor when opened.
+pub extern fn popover<M>(anchor: Node<M>, content: Node<M>, props: Popover<M> = Popover<M> {}) -> Node<M>
+
+/// Tooltip positioning options.
+pub struct Tooltip {
+    pub key: str? = none
+    pub width: layout.Length = layout.Length.Auto
+    pub height: layout.Length = layout.Length.Auto
+    pub padding: geom.Insets = geom.Insets {}
+    pub margin: geom.Insets = geom.Insets {}
+    pub enabled: bool = true
+    pub visible: bool = true
+    pub tooltip: str? = none
+    pub label: str? = none
+    pub placement: Placement = Placement.Above
+}
+
+/// Displays contextual text when a child is hovered or focused.
+pub extern fn tooltip<M>(child: Node<M>, content: str, props: Tooltip = Tooltip {}) -> Node<M>
+
+/// In-app modal options. A dismissal can emit a message.
+pub struct Dialog<M> {
+    pub key: str? = none
+    pub width: layout.Length = layout.Length.Auto
+    pub height: layout.Length = layout.Length.Auto
+    pub padding: geom.Insets = geom.Insets {}
+    pub margin: geom.Insets = geom.Insets {}
+    pub enabled: bool = true
+    pub visible: bool = true
+    pub tooltip: str? = none
+    pub label: str? = none
+    pub open: bool = true
+    pub on_dismiss: M? = none
+}
+
+/// Displays an in-app modal and confines keyboard focus to it while open.
+pub extern fn dialog<M>(content: Node<M>, props: Dialog<M> = Dialog<M> {}) -> Node<M>
+
+/// Transient notification options. Missing duration uses the theme default.
+pub struct Toast<M> {
+    pub key: str? = none
+    pub width: layout.Length = layout.Length.Auto
+    pub height: layout.Length = layout.Length.Auto
+    pub padding: geom.Insets = geom.Insets {}
+    pub margin: geom.Insets = geom.Insets {}
+    pub enabled: bool = true
+    pub visible: bool = true
+    pub tooltip: str? = none
+    pub label: str? = none
+    pub duration: time.Duration? = none
+    pub on_dismiss: M? = none
+}
+
+/// Displays a notification and can send a message when dismissed.
+pub extern fn toast<M>(content: str, props: Toast<M> = Toast<M> {}) -> Node<M>
+
+/// Virtual list options. Row height must be positive and is measured in logical pixels.
+pub struct List {
+    pub key: str? = none
+    pub width: layout.Length = layout.Length.Auto
+    pub height: layout.Length = layout.Length.Auto
+    pub padding: geom.Insets = geom.Insets {}
+    pub margin: geom.Insets = geom.Insets {}
+    pub enabled: bool = true
+    pub visible: bool = true
+    pub tooltip: str? = none
+    pub label: str? = none
+    pub row_height: f32 = 32.0
+    pub overscan: i64 = 2
+}
+
+/// Builds visible rows and a small buffer by zero-based index.
+pub extern fn list<M>(item_count: i64, render_item: fn(i64) -> Node<M>, props: List = List {}) -> Node<M>
+
+/// Virtual table options. The application owns row ordering in response to sort messages.
+pub struct Table<M> {
+    pub key: str? = none
+    pub width: layout.Length = layout.Length.Auto
+    pub height: layout.Length = layout.Length.Auto
+    pub padding: geom.Insets = geom.Insets {}
+    pub margin: geom.Insets = geom.Insets {}
+    pub enabled: bool = true
+    pub visible: bool = true
+    pub tooltip: str? = none
+    pub label: str? = none
+    pub row_height: f32 = 32.0
+    pub sort: TableSort? = none
+    pub on_sort: SortHandler<M>? = none
+}
+
+/// Builds visible cells by zero-based row and column index, with fixed headers.
+pub extern fn table<M>(columns: [TableColumn], row_count: i64, render_cell: fn(i64, i64) -> Node<M>, props: Table<M> = Table<M> {}) -> Node<M>
+
+/// Drawing surface options. Pointer positions are local to the drawing surface.
+pub struct Canvas {
+    pub key: str? = none
+    pub width: layout.Length = layout.Length.Auto
+    pub height: layout.Length = layout.Length.Auto
+    pub padding: geom.Insets = geom.Insets {}
+    pub margin: geom.Insets = geom.Insets {}
+    pub enabled: bool = true
+    pub visible: bool = true
+    pub tooltip: str? = none
+    pub label: str? = none
+}
+
+/// Inserts a drawing scene and maps pointer events to optional messages.
+pub extern fn canvas<M>(scene: gfx.Scene, on_pointer: fn(event.PointerEvent) -> M?, props: Canvas = Canvas {}) -> Node<M>
+
+/// Auxiliary window options. Use a stable key to retain window identity across updates.
+pub struct Window<M> {
+    pub key: str? = none
+    pub width: layout.Length = layout.Length.Auto
+    pub height: layout.Length = layout.Length.Auto
+    pub padding: geom.Insets = geom.Insets {}
+    pub margin: geom.Insets = geom.Insets {}
+    pub enabled: bool = true
+    pub visible: bool = true
+    pub tooltip: str? = none
+    pub label: str? = none
+    pub on_close: M? = none
+}
+
+/// Displays the child in a secondary native window and can report a close request.
+pub extern fn window<M>(child: Node<M>, options: win.WindowOptions, props: Window<M> = Window<M> {}) -> Node<M>
+
+/// Options for the bindings applied within a child subtree.
+pub struct Keymap {
+    pub key: str? = none
+    pub width: layout.Length = layout.Length.Auto
+    pub height: layout.Length = layout.Length.Auto
+    pub padding: geom.Insets = geom.Insets {}
+    pub margin: geom.Insets = geom.Insets {}
+    pub enabled: bool = true
+    pub visible: bool = true
+    pub tooltip: str? = none
+    pub label: str? = none
+}
+
+/// Routes matching keyboard shortcuts to messages within the subtree.
+pub extern fn keymap<M>(child: Node<M>, bindings: [KeyBinding<M>], props: Keymap = Keymap {}) -> Node<M>
+
+/// Focus traversal options. Initial focus names a child key.
+pub struct FocusScope {
+    pub key: str? = none
+    pub width: layout.Length = layout.Length.Auto
+    pub height: layout.Length = layout.Length.Auto
+    pub padding: geom.Insets = geom.Insets {}
+    pub margin: geom.Insets = geom.Insets {}
+    pub enabled: bool = true
+    pub visible: bool = true
+    pub tooltip: str? = none
+    pub label: str? = none
+    pub trap: bool = false
+    pub initial_focus: str? = none
+}
+
+/// Creates a keyboard focus traversal scope.
+pub extern fn focus_scope<M>(child: Node<M>, props: FocusScope = FocusScope {}) -> Node<M>
+
+/// Drag operation settings.
+pub struct DragSource {
+    pub key: str? = none
+    pub width: layout.Length = layout.Length.Auto
+    pub height: layout.Length = layout.Length.Auto
+    pub padding: geom.Insets = geom.Insets {}
+    pub margin: geom.Insets = geom.Insets {}
+    pub enabled: bool = true
+    pub visible: bool = true
+    pub tooltip: str? = none
+    pub label: str? = none
+    pub operation: DragOperation = DragOperation.Copy
+}
+
+/// Makes the child a drag source with the given data.
+pub extern fn drag_source<M>(child: Node<M>, data: DragData, props: DragSource = DragSource {}) -> Node<M>
+
+/// Drop operation settings.
+pub struct DropTarget {
+    pub key: str? = none
+    pub width: layout.Length = layout.Length.Auto
+    pub height: layout.Length = layout.Length.Auto
+    pub padding: geom.Insets = geom.Insets {}
+    pub margin: geom.Insets = geom.Insets {}
+    pub enabled: bool = true
+    pub visible: bool = true
+    pub tooltip: str? = none
+    pub label: str? = none
+    pub operation: DragOperation = DragOperation.Copy
+}
+
+/// Maps local or external data drops to optional messages.
+pub extern fn drop_target<M>(child: Node<M>, on_drop: fn(DragData) -> M?, props: DropTarget = DropTarget {}) -> Node<M>
+
+/// Animation options. A stable key associates the change with a previous node.
+pub struct Animate {
+    pub key: str? = none
+    pub width: layout.Length = layout.Length.Auto
+    pub height: layout.Length = layout.Length.Auto
+    pub padding: geom.Insets = geom.Insets {}
+    pub margin: geom.Insets = geom.Insets {}
+    pub enabled: bool = true
+    pub visible: bool = true
+    pub tooltip: str? = none
+    pub label: str? = none
+    pub property: AnimatedProperty = AnimatedProperty.All
+}
+
+/// Animates the chosen visual properties across updates.
+pub extern fn animate<M>(child: Node<M>, transition: motion.Motion, props: Animate = Animate {}) -> Node<M>

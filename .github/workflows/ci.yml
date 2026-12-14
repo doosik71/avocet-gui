@@ -43,7 +43,7 @@ jobs:
         shell: bash
         run: |
           avocet --version
-          avocet fmt --check src tests
+          avocet fmt --check src tests examples/design
           avocet pkg lock --check
           avocet check
           avocet test
@@ -51,3 +51,4 @@ jobs:
           node --test tools/api-snapshot.test.mjs
           node tools/api-snapshot.mjs --check
           node tools/check-readme.mjs
+          node tools/check-design.mjs

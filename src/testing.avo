@@ -1,0 +1,42 @@
+use error
+use event
+use geom
+use image
+use lib as gui
+
+/// A mounted application driven without creating an OS window.
+pub struct Harness<S, M> {
+    app: gui.App<S, M>
+}
+
+/// The visible information returned when a widget key matches.
+pub struct NodeInfo {
+    pub key: str
+    pub bounds: geom.Rect
+    pub label: str? = none
+    pub enabled: bool = true
+}
+
+/// Mounts the application for CPU rendering. Missing size uses the initial window dimensions.
+pub extern fn mount<S, M>(app: gui.App<S, M>, size: geom.Size? = none) -> Result<Harness<S, M>, error.GuiError>
+
+/// Returns the application state after processed input.
+pub extern fn state<S, M>(harness: Harness<S, M>) -> S
+
+/// Sends a primary click to a widget key. A missing or unusable key is an error.
+pub extern fn click<S, M>(harness: mut Harness<S, M>, key: str) -> Result<(), error.GuiError>
+
+/// Sends committed text to the focused widget.
+pub extern fn type_text<S, M>(harness: mut Harness<S, M>, content: str) -> Result<(), error.GuiError>
+
+/// Sends a key press to the focused subtree.
+pub extern fn press_key<S, M>(harness: mut Harness<S, M>, key: event.Key, modifiers: event.Modifiers = event.Modifiers {}) -> Result<(), error.GuiError>
+
+/// Looks up a visible widget by its key.
+pub extern fn find<S, M>(harness: Harness<S, M>, key: str) -> NodeInfo?
+
+/// Renders the current application to an owned image using the CPU renderer.
+pub extern fn render<S, M>(harness: mut Harness<S, M>) -> Result<image.Image, error.GuiError>
+
+/// Compares a CPU render with a reference image. Tolerance bounds each normalized channel difference.
+pub extern fn snapshot<S, M>(harness: mut Harness<S, M>, expected: image.Image, tolerance: f32 = 0.0) -> Result<bool, error.GuiError>

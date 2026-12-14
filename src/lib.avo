@@ -1,4 +1,6 @@
 use cmd
+use error
+use style
 use ui
 use window
 
@@ -8,19 +10,12 @@ pub struct App<S, M> {
     pub update: fn(S, M) -> (S, cmd.Cmd<M>)
     pub view: fn(S) -> ui.Node<M>
     pub window: window.WindowOptions = window.WindowOptions {}
+    pub theme_mode: style.ThemeMode = style.ThemeMode.System
+    pub theme: style.Theme? = none
 }
 
-/// Categories of GUI failures. Leave a fallback branch when matching.
-pub enum ErrorKind {
-    Unsupported
-    Other
-}
+/// Runs an application on the main thread. An explicit theme overrides theme_mode.
+pub extern fn run<S, M>(app: App<S, M>) -> Result<(), error.GuiError>
 
-/// A GUI failure with a diagnostic message.
-pub struct GuiError {
-    pub kind: ErrorKind
-    pub message: str
-}
-
-/// Runs the application on the main thread.
-pub extern fn run<S, M>(app: App<S, M>) -> Result<(), GuiError>
+/// Returns the library version as a semantic-version string.
+pub extern fn version() -> str

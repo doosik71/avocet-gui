@@ -5,3 +5,42 @@ pub struct Cmd<M> {
 
 /// Creates a command with no side effect.
 pub extern fn empty<M>() -> Cmd<M>
+
+use dialog
+use error
+use style
+use std.time
+use window
+
+/// Schedules commands in list order. Asynchronous work may complete in a different order.
+pub extern fn batch<M>(commands: [Cmd<M>]) -> Cmd<M>
+
+/// Delivers a message after the given duration has elapsed.
+pub extern fn after<M>(delay: time.Duration, message: M) -> Cmd<M>
+
+/// Runs work on a worker thread, then maps its result to an application message on the GUI thread.
+pub extern fn perform<M, T>(work: fn() -> T, on_result: fn(T) -> M) -> Cmd<M>
+
+/// Delivers a message on the next frame.
+pub extern fn next_frame<M>(message: M) -> Cmd<M>
+
+/// Requests focus for the widget with the given key.
+pub extern fn focus<M>(key: str) -> Cmd<M>
+
+/// Schedules writing text to the OS clipboard.
+pub extern fn copy_text<M>(content: str) -> Cmd<M>
+
+/// Switches the application's built-in theme mode and clears an active theme override.
+pub extern fn set_theme_mode<M>(mode: style.ThemeMode) -> Cmd<M>
+
+/// Opens the OS file picker and maps the paths, cancellation, or failure to a message.
+pub extern fn open_files<M>(options: dialog.OpenOptions, on_result: fn(Result<[str]?, error.GuiError>) -> M) -> Cmd<M>
+
+/// Opens the OS save picker and maps the path, cancellation, or failure to a message.
+pub extern fn save_file<M>(options: dialog.SaveOptions, on_result: fn(Result<str?, error.GuiError>) -> M) -> Cmd<M>
+
+/// Shows a native message dialog and maps the response or failure to a message.
+pub extern fn show_message<M>(options: dialog.MessageOptions, on_result: fn(Result<dialog.MessageAnswer, error.GuiError>) -> M) -> Cmd<M>
+
+/// Requests that an open window close.
+pub extern fn close_window<M>(id: window.WindowId) -> Cmd<M>

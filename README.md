@@ -2,7 +2,7 @@
 
 [Avocet](https://github.com/doosik71/avocet) 언어(`.avo`)로 작성하는 Windows·Linux용 네이티브 GUI 라이브러리입니다.
 
-> **상태: API 설계 단계.** 아직 실행 가능한 기능이 없습니다. 전체 공개 API를 먼저 `extern` 선언으로 확정하고, 이후 버전에서 선언마다 구현을 채웁니다. 진행 계획은 [마일스톤](docs/milestone.md)에 있습니다.
+> **상태: M1 공개 API 설계안.** 공개 함수 시그니처와 값 타입을 정의한 상태입니다. 창과 렌더링을 비롯한 실행 기능은 이후 마일스톤에서 구현합니다. [개발 마일스톤](docs/milestone.md)
 
 ## 목표
 
@@ -74,14 +74,14 @@ pub fn main() -> i32 {
 
 `update`는 이전 상태를 받아 새 상태를 반환합니다. Avocet의 가변 값 의미론(MVS)과 Perceus 재사용(FBIP) 덕분에 상태를 다른 곳에서 공유하지 않으면 복사 없이 제자리에서 갱신됩니다. `view`는 상태로부터 화면 트리를 값으로 만들며, 라이브러리가 이전 트리와 비교해 바뀐 부분만 레이아웃하고 다시 그립니다.
 
-이 예제의 함수들은 아직 `extern` 선언 단계이므로 지금은 컴파일되지 않습니다. 각 함수가 구현되는 시점은 [마일스톤](docs/milestone.md)을 참고하세요.
+카운터는 M4의 실행 예제입니다. 현재는 `node tools/check-readme.mjs`로 API 사용 형태를 타입 검사할 수 있습니다. [M4 완료 기준](docs/milestone.md#m4-선언형-ui-핵심-v040)
 
 ## 설계 원칙
 
 1. **상태는 값, 화면은 상태의 함수.** 전역 위젯 객체, 부모 포인터, 콜백 등록이 없습니다. 참조를 저장할 수 없고 순환이 없는 Avocet 메모리 모델과 그대로 맞습니다.
 2. **한 가지 호출 형태.** 모든 위젯은 `ui.<위젯><M>(필수 인자..., props = <위젯> {})` 형태입니다. 필수 인자는 1~3개의 위치 인자이고, 선택 항목은 기본값이 있는 props 구조체 필드입니다.
 3. **두 단계 API.** 대부분의 앱은 선언형 `gui.ui` 계층만 씁니다. 게임, 시각화, 자체 이벤트 루프가 필요한 경우에는 `gui.window`·`gui.event`·`gui.gfx` 저수준 계층을 직접 사용합니다. 두 계층은 같은 `gfx.Scene` 그리기 모델을 공유합니다.
-4. **예외 없는 오류 처리.** 실패할 수 있는 함수는 `Result<T, gui.GuiError>`를, 없을 수 있는 값은 `T?`를 반환합니다.
+4. **예외 없는 오류 처리.** 실패할 수 있는 함수는 `Result<T, gui.error.GuiError>`를, 없을 수 있는 값은 `T?`를 반환합니다.
 5. **검증 가능한 UI.** `gui.testing`으로 창 없이 렌더링하고 입력을 흉내 내며, `key`로 노드를 찾아 결과를 검사합니다. AI 에이전트가 `avocet test`만으로 UI 변경을 검증할 수 있습니다.
 
 ## API 규약
@@ -90,21 +90,24 @@ pub fn main() -> i32 {
 | :--- | :--- | :--- |
 | 이름 | 함수는 `snake_case`, 타입은 `PascalCase`. 위젯 생성 함수는 명사, 동작은 동사, 질의는 `is_`·`has_` | `ui.button`, `window.set_title`, `window.is_focused` |
 | 위젯 props | 위젯과 같은 이름의 구조체. 모든 필드에 기본값이 있음 | `ui.button<Msg>("OK", Msg.Ok, ui.Button { variant: ui.Variant.Primary })` |
-| 메시지 타입 | `ui`·`cmd` 생성 함수에는 메시지 타입 인자 `<M>`를 항상 적음 | `ui.text<Msg>("Hi")`, `cmd.empty<Msg>()` |
+| 메시지 타입 | `ui`·`cmd` 생성 함수에는 메시지 타입 인자를 명시. `cmd.perform`에는 작업 결과 타입도 명시 | `ui.text<Msg>("Hi")`, `cmd.empty<Msg>()` |
 | 값 변환 이벤트 | 입력값을 메시지로 바꾸는 함수를 받음 | `ui.slider<Msg>(state.volume, \|v\| Msg.Volume(v))` |
 | 공통 props 필드 | 모든 위젯 props에 같은 이름으로 존재 | `key`, `width`, `height`, `padding`, `margin`, `enabled`, `visible`, `tooltip`, `label` |
 | 단위 | 좌표·크기는 논리 픽셀 `f32`, 시간은 `std.time.Duration`, 각도는 라디안, 색은 sRGB | `geom.Rect { x: 0.0, y: 0.0, w: 100.0, h: 40.0 }` |
-| 오류 | `gui.GuiError { kind: gui.ErrorKind, message: str }` | `Err(e) => e.kind` |
-| 스레드 | `gui.run`과 창·그리기 함수는 메인 스레드에서 호출. 오래 걸리는 작업은 `cmd.perform`으로 작업 스레드에서 실행 | `cmd.perform<Msg>(\|\| load(path), \|r\| Msg.Loaded(r))` |
-| 확장 가능 열거형 | `event.Event`, `event.Key`, `gui.ErrorKind`는 이후 버전에 변형이 추가될 수 있으므로 `match`에 `_` 갈래를 둠 | `_ => {}` |
+| 오류 | `gui.error.GuiError { kind: gui.error.ErrorKind, message: str }` | `Err(e) => e.kind` |
+| 스레드 | `gui.run`과 창·그리기 함수는 메인 스레드에서 호출. `cmd.perform<M, T>`는 작업의 반환 타입 `T`를 받아 결과를 GUI 스레드에서 메시지로 변환 | `cmd.perform<Msg, str>(\|\| load(path), \|r\| Msg.Loaded(r))` |
+| 확장 가능 열거형 | `event.Event`, `event.Key`, `gui.error.ErrorKind`는 이후 버전에 변형이 추가될 수 있으므로 `match`에 `_` 갈래를 둠 | `_ => {}` |
 
 메시지 타입 인자를 항상 적는 규칙은 현재 Avocet 컴파일러가 기대 타입으로부터 제네릭 인자를 추론하지 못하기 때문입니다. 추론이 지원된 뒤에도 이 표기는 그대로 유효합니다. [선행 조건](docs/milestone.md#avocet-선행-조건)
+
+Avocet은 문장을 줄바꿈으로 구분하고, 선택 값은 `Some(value)`와 `none`으로 표현합니다. Avocet 0.1.0에서 구조체 리터럴을 인자로 받은 호출 결과를 `match`할 때는 결과를 먼저 변수에 담습니다. 애니메이션은 전환을 `ui.animate`의 위치 인자로 받습니다. 드롭 대상과 단축키는 `ui.drop_target`과 `ui.keymap`에 자식 노드를 먼저 넘깁니다. [설정 화면 예제](examples/design/settings.avo) · [파일 뷰어 예제](examples/design/file_viewer.avo) · [저수준 게임 루프](examples/design/game_loop.avo)
 
 ## 모듈 구성
 
 | 모듈 | 역할 | 주요 선언 |
 | :--- | :--- | :--- |
-| `gui` | 앱 실행 진입점, 공통 오류 | `App<S, M>`, `run`, `GuiError`, `ErrorKind`, `version` |
+| `gui` | 앱 실행 진입점 | `App<S, M>`, `run`, `version` |
+| `gui.error` | 공통 오류 | `GuiError`, `ErrorKind` |
 | `gui.geom` | 기하 값 타입 | `Point`, `Size`, `Rect`, `Insets`, `Transform` |
 | `gui.color` | 색과 그라디언트 | `Color`, `rgb`, `rgba`, `hex`, `mix`, `Gradient` |
 | `gui.window` | 창·모니터·커서 (저수준) | `WindowId`, `WindowOptions`, `open`, `close`, `set_title`, `set_size`, `set_fullscreen`, `scale_factor`, `monitors`, `Cursor` |
@@ -172,10 +175,10 @@ ARM64와 macOS는 현재 범위에 포함하지 않습니다. 플랫폼별 코�
 
 ```avocet
 // 설계 단계 (v0.1.0): 시그니처만 존재
-pub extern fn set_title(id: WindowId, title: str) -> Result<(), gui.GuiError>
+pub extern fn set_title(id: WindowId, title: str) -> Result<(), error.GuiError>
 
 // 구현 단계: 시그니처는 그대로, 본문만 추가
-pub fn set_title(id: WindowId, title: str) -> Result<(), gui.GuiError> {
+pub fn set_title(id: WindowId, title: str) -> Result<(), error.GuiError> {
     ...
 }
 ```
@@ -203,9 +206,11 @@ avocet-gui/
 ├── api/gui.api          # 공개 API 스냅숏 (avocet doc 출력)
 ├── docs/
 │   ├── milestone.md     # 마일스톤과 버전 계획
+│   ├── reports/         # 공개 API 검토
 │   └── rfcs/            # API 변경 제안
 ├── src/
-│   ├── lib.avo          # gui: App, run, GuiError
+│   ├── lib.avo          # gui: App, run, version
+│   ├── error.avo        # 공통 오류
 │   ├── geom.avo  color.avo  layout.avo  style.avo
 │   ├── window.avo  event.avo  gfx.avo  text.avo  image.avo
 │   ├── ui.avo  cmd.avo  anim.avo
@@ -215,7 +220,8 @@ avocet-gui/
 │   ├── include/avogui.h
 │   ├── win32/  wayland/  x11/
 │   └── render/          # D3D11, Vulkan, CPU 래스터라이저
-├── examples/            # 구현된 API만 사용하는 실행 예제
+├── examples/
+│   └── design/          # 공개 API 타입 검사 예제
 └── tests/               # 통합 테스트와 기준 이미지
 ```
 
@@ -229,25 +235,28 @@ avocet-gui/
 
 ## 개발 검사
 
-M0에서 먼저 선언한 카운터 예제용 API를 Windows와 Linux에서 검사합니다. 저장소 루트에서 다음 명령을 실행합니다. 검사 도구에는 Node.js 24가 필요하며 CI는 Avocet `v0.1.0` 소스를 사용합니다.
+공개 API 선언과 설계 예제를 Windows와 Linux에서 검사합니다. 저장소 루트에서 다음 명령을 실행합니다. 검사 도구에는 Node.js 24가 필요하며 CI는 Avocet `v0.1.0` 소스를 사용합니다.
 
 ```sh
-avocet fmt --check src tests
+avocet fmt --check src tests examples/design
 avocet check
 avocet test
 avocet test tests/local_dependency
 node --test tools/api-snapshot.test.mjs
 node tools/api-snapshot.mjs --check
 node tools/check-readme.mjs
+node tools/check-design.mjs
 ```
 
-- API 스냅숏은 [`api/gui.api`](api/gui.api)에 저장합니다. 기존 항목의 변경·삭제는 검사에 실패하고 새 항목의 추가는 통과합니다. 승인된 기준 변경은 `node tools/api-snapshot.mjs --write`로 반영합니다. 현재 스냅숏은 M0의 기준이며 전체 API는 M1에서 확정합니다.
+- API 스냅숏은 [`api/gui.api`](api/gui.api)에 저장합니다. 기존 항목의 변경·삭제는 검사에 실패하고 새 항목의 추가는 통과합니다. 승인된 기준 변경은 `node tools/api-snapshot.mjs --write`로 반영합니다.
 - README 검사는 표시된 카운터 예제를 `target/` 아래의 별도 소비자 패키지에서 타입 검사합니다. 복사한 라이브러리의 공개 `extern` 함수는 호출 시 즉시 종료합니다. P4 진단을 받으면 해당 버튼 호출에 props를 명시해 다시 검사합니다. 카운터 진입점에서 알려진 네이티브 코드 생성 제한(E4017)이 나오면 이를 표시하고 `avocet doc`으로 타입 검사 결과를 확인합니다.
+- 설계 예제 검사는 같은 사본을 사용하고 각 예제를 별도 소비자 패키지로 타입 검사합니다. [설계 예제](examples/design)
 - 컴파일러 버전별 지원 여부는 `avocet test --manifest-path tests/prerequisite/Avocet.toml`로 검사합니다. [선행 조건 테스트 안내](tests/prerequisite/README.md)
 
 ## 문서
 
 - [마일스톤과 버전 계획](docs/milestone.md)
+- [M1 공개 API 검토](docs/reports/m1-api-review.md)
 - [API 변경 RFC 작성 규칙](docs/rfcs/README.md)
 - [Avocet 언어 명세](https://github.com/doosik71/avocet/blob/main/docs/spec/avocet-spec.ko.md)
 - [Avocet 제로 코스트 FFI (RFC-0004)](https://github.com/doosik71/avocet/blob/main/docs/rfcs/0004-zero-cost-ffi.md)

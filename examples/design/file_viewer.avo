@@ -1,0 +1,74 @@
+use gui
+use gui.cmd
+use gui.dialog
+use gui.error
+use gui.event
+use gui.layout
+use gui.ui
+use gui.window
+
+struct Viewer {
+    path: str = ""
+    content: str = ""
+    status: str = "Choose a file"
+    ratio: f32 = 0.3
+}
+
+enum Msg {
+    Open
+    Picked(Result<[str]?, error.GuiError>)
+    Loaded(Result<str, str>)
+    Resize(f32)
+}
+
+fn update(state: Viewer, msg: Msg) -> (Viewer, cmd.Cmd<Msg>) {
+    let mut next = state
+    match msg {
+        Msg.Open => {
+            return (next, cmd.open_files<Msg>(dialog.OpenOptions { title: "Open text file" }, |result| Msg.Picked(result)))
+        }
+        Msg.Picked(Ok(Some(paths))) => {
+            if paths.len() > 0 {
+                let path = paths[0]
+                next.path = path
+                next.status = "Loading"
+                return (next, cmd.perform<Msg, Result<str, str>>(|| std.fs.read_text(path), |result| Msg.Loaded(result)))
+            }
+        }
+        Msg.Picked(Err(failure)) => {
+            next.status = failure.message
+        }
+        Msg.Loaded(Ok(content)) => {
+            next.content = content
+            next.status = next.path
+        }
+        Msg.Loaded(Err(failure)) => {
+            next.status = failure
+        }
+        Msg.Resize(ratio) => {
+            next.ratio = ratio
+        }
+        _ => {}
+    }
+    return (next, cmd.empty<Msg>())
+}
+
+fn view(state: Viewer) -> ui.Node<Msg> {
+    let sidebar = ui.column<Msg>([ui.button<Msg>("Open", Msg.Open, ui.Button {}), ui.text<Msg>(state.status, ui.Text {})], ui.Column { gap: 12.0 })
+    let preview = ui.scroll<Msg>(ui.text<Msg>(state.content, ui.Text {}), ui.Scroll { height: layout.Length.Fill(1.0) })
+    let content = ui.split<Msg>(sidebar, preview, ui.Split<Msg> { ratio: state.ratio, on_resize: Some(ui.ResizeHandler<Msg> { send: |ratio| Msg.Resize(ratio) }), height: layout.Length.Fill(1.0) })
+    let drop_area = ui.drop_target<Msg>(content, |data| match data {
+        ui.DragData.Files(paths) => Some(Msg.Picked(Ok(Some(paths))))
+        _ => none
+    }, ui.DropTarget {})
+    let open = ui.KeyBinding<Msg> { key: event.Key.O, message: Msg.Open, modifiers: event.Modifiers { control: true } }
+    return ui.keymap<Msg>(drop_area, [open], ui.Keymap {})
+}
+
+pub fn main() -> i32 {
+    let app = gui.App<Viewer, Msg> { state: Viewer {}, update: update, view: view, window: window.WindowOptions { title: "File viewer" } }
+    return match gui.run<Viewer, Msg>(app) {
+        Ok(_) => 0
+        Err(_) => 1
+    }
+}

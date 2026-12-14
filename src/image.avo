@@ -1,0 +1,41 @@
+/// An owned image backed by decoded RGBA pixels.
+pub struct Image {
+    width: i64
+    height: i64
+    pixels: [u8]
+}
+
+/// The source format to decode. Auto identifies the format from its contents.
+pub enum Format {
+    Auto
+    Png
+    Jpeg
+    Svg
+}
+
+/// Optional output dimensions in physical pixels, including for SVG rasterization.
+pub struct DecodeOptions {
+    pub format: Format = Format.Auto
+    pub width: i64? = none
+    pub height: i64? = none
+}
+
+/// Returns the decoded width in physical pixels.
+pub extern fn width(image: Image) -> i64
+
+/// Returns the decoded height in physical pixels.
+pub extern fn height(image: Image) -> i64
+
+/// Returns tightly packed, row-major sRGB bytes with straight alpha in RGBA order.
+pub extern fn rgba(image: Image) -> [u8]
+
+use error
+
+/// Loads and decodes a file. I/O and decoding failures are reported separately.
+pub extern fn load(path: str, options: DecodeOptions = DecodeOptions {}) -> Result<Image, error.GuiError>
+
+/// Decodes PNG, JPEG, or SVG bytes into an image. Invalid input reports Decode.
+pub extern fn decode(bytes: [u8], options: DecodeOptions = DecodeOptions {}) -> Result<Image, error.GuiError>
+
+/// Creates an image from four straight-alpha sRGB bytes per pixel. Dimensions must be positive.
+pub extern fn from_rgba(width: i64, height: i64, pixels: [u8]) -> Result<Image, error.GuiError>

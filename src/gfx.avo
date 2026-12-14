@@ -1,0 +1,135 @@
+use color
+use error
+use geom
+use image
+use text
+use window
+
+/// An ordered collection of drawing commands in logical pixels.
+pub struct Scene {
+    commands: [DrawCommand]
+}
+
+/// A solid sRGB color or gradient used for filling and stroking.
+pub enum Paint {
+    Solid(color.Color)
+    Gradient(color.Gradient)
+}
+
+/// A path segment, with coordinates in logical pixels.
+pub enum PathVerb {
+    MoveTo(geom.Point)
+    LineTo(geom.Point)
+    QuadraticTo { control: geom.Point, end: geom.Point }
+    CubicTo { first: geom.Point, second: geom.Point, end: geom.Point }
+    Close
+}
+
+/// Determines the interior of a path with multiple or intersecting subpaths.
+pub enum FillRule {
+    NonZero
+    EvenOdd
+}
+
+/// A vector outline. Each subpath starts with MoveTo.
+pub struct Path {
+    pub verbs: [PathVerb]
+    pub fill_rule: FillRule = FillRule.NonZero
+}
+
+/// Shape of the ends of an open line.
+pub enum LineCap {
+    Butt
+    Round
+    Square
+}
+
+/// Shape of the joins between consecutive segments.
+pub enum LineJoin {
+    Miter
+    Round
+    Bevel
+}
+
+/// Stroke width, dash lengths and offset in logical pixels. Missing dashes select a solid line.
+pub struct Stroke {
+    pub width: f32 = 1.0
+    pub cap: LineCap = LineCap.Butt
+    pub join: LineJoin = LineJoin.Miter
+    pub miter_limit: f32 = 4.0
+    pub dashes: [f32]? = none
+    pub dash_offset: f32 = 0.0
+}
+
+/// A shadow with offset, blur radius, and spread measured in logical pixels.
+pub struct Shadow {
+    pub offset: geom.Point = geom.Point {}
+    pub blur: f32 = 0.0
+    pub spread: f32 = 0.0
+    pub color: color.Color = color.Color { a: 0.3 }
+}
+
+/// Records a drawing operation for either the CPU or GPU renderer.
+pub enum DrawCommand {
+    FillRect { rect: geom.Rect, paint: Paint }
+    FillRoundedRect { rect: geom.Rect, radius: f32, paint: Paint }
+    FillPath { path: Path, paint: Paint }
+    StrokePath { path: Path, paint: Paint, stroke: Stroke }
+    Shadow { path: Path, shadow: Shadow }
+    Text { bounds: geom.Rect, spans: [text.Span] }
+    Image { image: image.Image, destination: geom.Rect }
+    PushClip(geom.Rect)
+    PopClip
+    PushTransform(geom.Transform)
+    PopTransform
+    PushLayer(f32)
+    PopLayer
+}
+
+/// Creates an empty drawing scene.
+pub extern fn scene() -> Scene
+
+/// Adds a drawing command to the scene.
+pub extern fn push(scene: mut Scene, command: DrawCommand)
+
+/// Fills a rectangle with the specified paint.
+pub extern fn fill_rect(scene: mut Scene, rect: geom.Rect, paint: Paint)
+
+/// Fills a rectangle with corners rounded by a radius in logical pixels.
+pub extern fn fill_rounded_rect(scene: mut Scene, rect: geom.Rect, radius: f32, paint: Paint)
+
+/// Fills a path using its fill rule.
+pub extern fn fill_path(scene: mut Scene, path: Path, paint: Paint)
+
+/// Strokes a path using the requested line options.
+pub extern fn stroke_path(scene: mut Scene, path: Path, paint: Paint, stroke: Stroke)
+
+/// Draws a shadow behind a path.
+pub extern fn draw_shadow(scene: mut Scene, path: Path, shadow: Shadow)
+
+/// Shapes and draws rich text within logical bounds.
+pub extern fn draw_text(scene: mut Scene, bounds: geom.Rect, spans: [text.Span])
+
+/// Draws an image at the requested destination in logical pixels.
+pub extern fn draw_image(scene: mut Scene, image: image.Image, destination: geom.Rect)
+
+/// Clips subsequent operations to the given logical rectangle.
+pub extern fn push_clip(scene: mut Scene, rect: geom.Rect)
+
+/// Ends the innermost clip. Each clip push requires a matching pop.
+pub extern fn pop_clip(scene: mut Scene)
+
+/// Composes a transform onto the current transform.
+pub extern fn push_transform(scene: mut Scene, transform: geom.Transform)
+
+/// Restores the previous transform after a matching push.
+pub extern fn pop_transform(scene: mut Scene)
+
+/// Starts a composited group with opacity from 0 through 1.
+pub extern fn push_layer(scene: mut Scene, opacity: f32)
+
+/// Composites and ends the innermost layer after a matching push.
+pub extern fn pop_layer(scene: mut Scene)
+
+/// Submits a scene to an open window. Closed windows or renderer errors are reported.
+pub extern fn present(id: window.WindowId, scene: Scene) -> Result<(), error.GuiError>

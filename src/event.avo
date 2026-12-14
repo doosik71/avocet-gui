@@ -1,0 +1,248 @@
+use error
+use geom
+use std.time
+use window
+
+/// Modifier keys held when an input event was generated.
+pub struct Modifiers {
+    pub shift: bool = false
+    pub control: bool = false
+    pub alt: bool = false
+    pub super: bool = false
+}
+
+/// A keyboard key independent of composed text. Leave a fallback branch when matching.
+pub enum Key {
+    A
+    B
+    C
+    D
+    E
+    F
+    G
+    H
+    I
+    J
+    K
+    L
+    M
+    N
+    O
+    P
+    Q
+    R
+    S
+    T
+    U
+    V
+    W
+    X
+    Y
+    Z
+    Digit0
+    Digit1
+    Digit2
+    Digit3
+    Digit4
+    Digit5
+    Digit6
+    Digit7
+    Digit8
+    Digit9
+    F1
+    F2
+    F3
+    F4
+    F5
+    F6
+    F7
+    F8
+    F9
+    F10
+    F11
+    F12
+    F13
+    F14
+    F15
+    F16
+    F17
+    F18
+    F19
+    F20
+    F21
+    F22
+    F23
+    F24
+    ArrowUp
+    ArrowDown
+    ArrowLeft
+    ArrowRight
+    Home
+    End
+    PageUp
+    PageDown
+    Backspace
+    Delete
+    Insert
+    Tab
+    Enter
+    Escape
+    Space
+    Minus
+    Equal
+    LeftBracket
+    RightBracket
+    Backslash
+    Semicolon
+    Quote
+    Comma
+    Period
+    Slash
+    Backtick
+    Shift
+    Control
+    Alt
+    Super
+    CapsLock
+    NumLock
+    ScrollLock
+    PrintScreen
+    Pause
+    Unknown(i64)
+}
+
+/// A key press, key repeat, or key release.
+pub enum KeyAction {
+    Down
+    Repeat
+    Up
+}
+
+/// Keyboard input for a window.
+pub struct KeyEvent {
+    pub window: window.WindowId
+    pub key: Key
+    pub action: KeyAction
+    pub modifiers: Modifiers
+}
+
+/// The kind of device associated with a pointer.
+pub enum PointerDevice {
+    Mouse
+    Touch
+    Pen
+}
+
+/// A pointer transition within a window.
+pub enum PointerAction {
+    Enter
+    Move
+    Down
+    Up
+    Leave
+    Cancel
+}
+
+/// The pointer button that changed, when a button transition occurred.
+pub enum PointerButton {
+    Primary
+    Secondary
+    Middle
+    Back
+    Forward
+    Other(i64)
+}
+
+/// Pointer input in window-local logical pixels. A pointer ID remains stable during its sequence.
+pub struct PointerEvent {
+    pub window: window.WindowId
+    pub id: i64
+    pub device: PointerDevice
+    pub action: PointerAction
+    pub position: geom.Point
+    pub button: PointerButton? = none
+    pub modifiers: Modifiers = Modifiers {}
+    pub pressure: f32? = none
+}
+
+/// Scroll input with deltas in logical pixels.
+pub struct ScrollEvent {
+    pub window: window.WindowId
+    pub position: geom.Point
+    pub delta: geom.Point
+    pub modifiers: Modifiers = Modifiers {}
+}
+
+/// Gesture deltas around a position in logical pixels. Rotation is in radians.
+pub struct GestureEvent {
+    pub window: window.WindowId
+    pub position: geom.Point
+    pub scale: f32 = 1.0
+    pub rotation: f32 = 0.0
+}
+
+/// A half-open UTF-8 byte range whose offsets fall on character boundaries.
+pub struct TextRange {
+    pub start: i64
+    pub end: i64
+}
+
+/// A change to an input method's uncommitted text or its selection.
+pub struct Composition {
+    pub window: window.WindowId
+    pub text: str
+    pub selection: TextRange? = none
+}
+
+/// Committed text for a window.
+pub struct TextEvent {
+    pub window: window.WindowId
+    pub text: str
+}
+
+/// Input method composition events. Use the commit event to apply composed text once.
+pub enum ImeEvent {
+    Start(window.WindowId)
+    Update(Composition)
+    Commit(TextEvent)
+    Cancel(window.WindowId)
+}
+
+/// Window state changes, with dimensions in logical pixels.
+pub enum WindowEvent {
+    Opened(window.WindowId)
+    CloseRequested(window.WindowId)
+    Closed(window.WindowId)
+    Focused(window.WindowId)
+    Unfocused(window.WindowId)
+    RedrawRequested(window.WindowId)
+    Resized { window: window.WindowId, size: geom.Size }
+    Moved { window: window.WindowId, position: geom.Point }
+    ScaleChanged { window: window.WindowId, scale: f32 }
+}
+
+/// Paths dropped from the operating system at a position in logical pixels.
+pub struct FilesDropped {
+    pub window: window.WindowId
+    pub position: geom.Point
+    pub paths: [str]
+}
+
+/// An application event from the host. Leave a fallback branch when matching.
+pub enum Event {
+    Window(WindowEvent)
+    Pointer(PointerEvent)
+    Scroll(ScrollEvent)
+    Gesture(GestureEvent)
+    Key(KeyEvent)
+    TextInput(TextEvent)
+    Ime(ImeEvent)
+    FilesDropped(FilesDropped)
+    ThemeChanged
+}
+
+/// Receives the next queued event, or none when the queue is empty.
+pub extern fn poll() -> Result<Event?, error.GuiError>
+
+/// Waits for an event or returns none at the deadline. Missing timeout waits indefinitely.
+pub extern fn wait(timeout: time.Duration? = none) -> Result<Event?, error.GuiError>

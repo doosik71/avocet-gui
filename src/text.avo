@@ -1,0 +1,60 @@
+use color
+use error
+
+/// An opaque font value used by the text shaper.
+pub struct Font {
+    identity: i64
+}
+
+/// Requested visual weight of a font face.
+pub enum FontWeight {
+    Thin
+    Light
+    Regular
+    Medium
+    Semibold
+    Bold
+    Black
+}
+
+/// Base direction for bidirectional layout. Auto determines it from the text.
+pub enum Direction {
+    Auto
+    LeftToRight
+    RightToLeft
+}
+
+/// Font and paint options. Size and line height are measured in logical pixels.
+pub struct TextStyle {
+    pub font: Font? = none
+    pub family: str? = none
+    pub weight: FontWeight = FontWeight.Regular
+    pub italic: bool = false
+    pub size: f32 = 14.0
+    pub line_height: f32? = none
+    pub color: color.Color? = none
+    pub direction: Direction = Direction.Auto
+}
+
+/// A fragment of rich text and its style.
+pub struct Span {
+    pub content: str
+    pub style: TextStyle = TextStyle {}
+}
+
+/// Measured extent and first baseline in logical pixels, with the number of lines.
+pub struct Metrics {
+    pub width: f32
+    pub height: f32
+    pub baseline: f32
+    pub lines: i64
+}
+
+/// Opens a font file. I/O and invalid font data are reported separately.
+pub extern fn load_font(path: str) -> Result<Font, error.GuiError>
+
+/// Shapes and measures plain text. Missing max_width permits unbounded layout.
+pub extern fn measure(content: str, style: TextStyle = TextStyle {}, max_width: f32? = none) -> Result<Metrics, error.GuiError>
+
+/// Shapes and measures styled fragments within the optional logical width.
+pub extern fn measure_spans(spans: [Span], max_width: f32? = none) -> Result<Metrics, error.GuiError>

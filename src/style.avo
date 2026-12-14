@@ -1,0 +1,45 @@
+use color
+
+/// Selects a built-in palette or tracks the operating-system appearance.
+pub enum ThemeMode {
+    Light
+    Dark
+    System
+}
+
+/// The semantic sRGB colors used by standard widgets.
+pub struct Palette {
+    pub background: color.Color = color.Color { r: 1.0, g: 1.0, b: 1.0 }
+    pub surface: color.Color = color.Color { r: 0.95, g: 0.95, b: 0.95 }
+    pub text: color.Color = color.Color { r: 0.08, g: 0.08, b: 0.09 }
+    pub muted_text: color.Color = color.Color { r: 0.34, g: 0.34, b: 0.36 }
+    pub border: color.Color = color.Color { r: 0.72, g: 0.72, b: 0.75 }
+    pub accent: color.Color = color.Color { r: 0.12, g: 0.32, b: 0.78 }
+    pub accent_text: color.Color = color.Color { r: 1.0, g: 1.0, b: 1.0 }
+    pub danger: color.Color = color.Color { r: 0.69, g: 0.13, b: 0.16 }
+    pub focus: color.Color = color.Color { r: 0.12, g: 0.32, b: 0.78 }
+}
+
+/// Typography tokens in logical pixels. A missing family uses the platform UI font.
+pub struct Typography {
+    pub family: str? = none
+    pub body_size: f32 = 14.0
+    pub title_size: f32 = 22.0
+    pub caption_size: f32 = 12.0
+}
+
+/// A concrete set of design tokens. Corner radius is measured in logical pixels.
+pub struct Theme {
+    pub palette: Palette = Palette {}
+    pub typography: Typography = Typography {}
+    pub corner_radius: f32 = 4.0
+}
+
+/// Returns the built-in light theme.
+pub extern fn light() -> Theme
+
+/// Returns the built-in dark theme.
+pub extern fn dark() -> Theme
+
+/// Returns the theme matching the current OS appearance.
+pub extern fn system() -> Theme

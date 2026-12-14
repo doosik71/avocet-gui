@@ -8,7 +8,7 @@
 - `v0.2.0`부터 `v0.9.x`까지의 릴리스는 `extern` 선언을 구현으로 바꾸는 작업만 포함합니다. 공개 시그니처는 바꾸지 않습니다.
 - **`v1.0.0`은 남은 `extern` 선언이 0개인 첫 릴리스입니다.**
 - 공개 시그니처는 `avocet doc` 출력을 `api/gui.api`에 저장해 관리합니다. CI는 현재 출력과 이 파일을 비교해 기존 선언이 바뀌거나 삭제되면 실패합니다.
-- 동결 이후 허용하는 변경은 새 함수와 새 타입 추가, 기본값이 있는 구조체 필드 추가, 확장 가능 열거형(`event.Event`, `event.Key`, `gui.ErrorKind`)의 변형 추가뿐입니다. 이런 추가도 `docs/rfcs/`의 RFC 승인을 거칩니다.
+- 동결 이후 허용하는 변경은 새 함수와 새 타입 추가, 기본값이 있는 구조체 필드 추가, 확장 가능 열거형(`event.Event`, `event.Key`, `gui.error.ErrorKind`)의 변형 추가뿐입니다. 이런 추가도 `docs/rfcs/`의 RFC 승인을 거칩니다.
 - 마일스톤은 순서대로 진행하며, 날짜 대신 완료 기준으로 종료를 판단합니다.
 
 ## 전체 일정
@@ -64,7 +64,7 @@ README의 [모듈 구성](../README.md#모듈-구성)에 있는 모든 모듈의
 | 값 타입 설계와 구현: 계산만 하는 함수는 바로 구현 | `geom.avo`, `color.avo`, `layout.avo` | 인라인 `test`로 모든 공개 함수 검증 |
 | 저수준 계층 선언: 창, 모니터, 커서, 이벤트, 그리기 명령, 글꼴, 이미지, 클립보드 | `window.avo`, `event.avo`, `gfx.avo`, `text.avo`, `image.avo`, `clipboard.avo` | 모든 이벤트 변형과 그리기 명령을 정의. `avocet check` 통과 |
 | 선언형 계층 선언: `Node<M>`, 위젯 함수와 props 구조체, `Cmd<M>`, 테마 토큰, 애니메이션 | `ui.avo`, `cmd.avo`, `style.avo`, `anim.avo`, `dialog.avo` | README 위젯 목록 전체를 선언. 모든 props가 공통 필드를 같은 이름으로 가짐 |
-| 앱 진입점과 오류 | `lib.avo` | `App<S, M>`, `run`, `GuiError`, `ErrorKind` 정의 |
+| 앱 진입점과 오류 | `lib.avo` | `App<S, M>`와 `run` 정의, 공통 오류는 `gui.error`에 정의 |
 | 테스트 하네스 선언 | `testing.avo` | 마운트, 입력 흉내, `key`로 찾기, 렌더링, 기준 이미지 비교 함수 선언 |
 | 문서 주석: 모든 공개 선언에 한 줄 설명, 단위, 오류 조건 | `src/` | `avocet doc` 출력에 설명이 없는 공개 선언 0개 |
 | 사용 예 검증: 카운터, 할 일 목록, 설정 화면, 파일 뷰어, 대시보드, 그림판, 게임 루프(저수준) 7종을 API 타입 검사 도구로 검사 | `examples/design/` | 7종 모두 P1~P5 외의 오류 없이 타입 검사 통과 |

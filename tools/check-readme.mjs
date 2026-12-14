@@ -1,6 +1,6 @@
-import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { avocet, checkedAvocet, publicDeclarations, root, targetDirectory } from './avocet.mjs';
+import { avocet, checkedAvocet, copyGuiApi, root, targetDirectory, writeExamplePackage } from './avocet.mjs';
 
 const p4Calls = new Map([
     ['ui.button<Msg>("-", Msg.Decrement),', 'ui.button<Msg>("-", Msg.Decrement, ui.Button {}),'],
@@ -26,8 +26,10 @@ function knownNativeLimitation(error, location) {
     if (error.code !== 'E4017') return false;
     return (location.snippet === 'pub fn main() -> i32 {'
         && error.message === 'This body uses a task, map, callable value, JSON, or network operation unavailable in native code.')
+        || (location.snippet === 'let app = gui.App<Counter, Msg> {'
+            && /^Native code for '[^']+' does not support the binding 'app' of type 'gui\.App<Counter, Msg>' in this body yet\.$/.test(error.message))
         || (location.snippet === 'Err(e) => {'
-            && /^Native code for '[^']+' does not support the binding 'e' of type 'gui\.GuiError' in this body yet\.$/.test(error.message));
+            && /^Native code for '[^']+' does not support the binding 'e' of type 'gui\.error\.GuiError' in this body yet\.$/.test(error.message));
 }
 
 function checkExample(examplePackage, file, output) {
@@ -74,33 +76,9 @@ function main() {
     if (blocks.length !== 1) throw new Error('Expected one README example marked avocet:typecheck.');
 
     const target = targetDirectory('api-check-');
-    const library = join(target, 'gui');
     const example = join(target, 'example');
-    const declarations = publicDeclarations(root, join(target, 'doc'));
-    cpSync(join(root, 'src'), join(library, 'src'), { recursive: true });
-    cpSync(join(root, 'Avocet.toml'), join(library, 'Avocet.toml'));
-    for (const { name, signature } of declarations) {
-        if (!signature.startsWith('pub extern fn ')) continue;
-        const module = name.slice(0, name.lastIndexOf('.'));
-        const source = module === 'gui' ? 'lib' : module.slice('gui.'.length).replaceAll('.', '/');
-        const file = join(library, 'src', source + '.avo');
-        const contents = readFileSync(file, 'utf8').replaceAll('\r\n', '\n');
-        if (!contents.includes(signature)) throw new Error(`Missing source declaration for ${name}`);
-        const stub = signature.replace(/^pub extern fn /, 'pub fn ') + ' {\n    std.process.exit(1)\n}';
-        writeFileSync(file, contents.replace(signature, () => stub));
-    }
-
-    mkdirSync(join(example, 'src'), { recursive: true });
-    writeFileSync(join(example, 'Avocet.toml'), `[package]
-name = "readme_example"
-version = "0.0.1"
-edition = "2026"
-
-[dependencies]
-gui = { path = "../gui" }
-`);
-    const file = join(example, 'src', 'main.avo');
-    writeFileSync(file, blocks[0][1] + '\n');
+    copyGuiApi(target);
+    const file = writeExamplePackage(example, 'readme_example', blocks[0][1] + '\n');
     checkExample(example, file, join(target, 'example-doc'));
 }
 

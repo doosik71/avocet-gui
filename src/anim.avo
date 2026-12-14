@@ -1,0 +1,30 @@
+use std.time
+
+/// Maps elapsed time to normalized animation progress.
+pub enum Easing {
+    Linear
+    EaseIn
+    EaseOut
+    EaseInOut
+    Bezier { x1: f32, y1: f32, x2: f32, y2: f32 }
+}
+
+/// A timed change with an optional delay. Durations are supplied with std.time.
+pub struct Transition {
+    pub duration: time.Duration
+    pub easing: Easing = Easing.EaseInOut
+    pub delay: time.Duration? = none
+}
+
+/// A damped spring with positive stiffness and mass and nonnegative damping.
+pub struct Spring {
+    pub stiffness: f32 = 170.0
+    pub damping: f32 = 26.0
+    pub mass: f32 = 1.0
+}
+
+/// Selects a timed transition or a spring response.
+pub enum Motion {
+    Timed(Transition)
+    Spring(Spring)
+}

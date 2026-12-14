@@ -1,0 +1,65 @@
+/// A named file filter whose extensions omit the leading dot.
+pub struct FileFilter {
+    pub name: str
+    pub extensions: [str]
+}
+
+/// Options for choosing existing files or directories. Missing filters allow all files.
+pub struct OpenOptions {
+    pub title: str = ""
+    pub initial_directory: str? = none
+    pub filters: [FileFilter]? = none
+    pub multiple: bool = false
+    pub directories: bool = false
+}
+
+/// Options for choosing a destination file.
+pub struct SaveOptions {
+    pub title: str = ""
+    pub initial_directory: str? = none
+    pub suggested_name: str? = none
+    pub filters: [FileFilter]? = none
+}
+
+/// Icon and severity requested for an OS message dialog.
+pub enum MessageKind {
+    Information
+    Warning
+    Error
+    Question
+}
+
+/// Predefined button sets for message dialogs.
+pub enum MessageButtons {
+    Ok
+    OkCancel
+    YesNo
+}
+
+/// The user's action in a native message dialog.
+pub enum MessageAnswer {
+    Ok
+    Yes
+    No
+    Cancel
+}
+
+/// Title, message, severity, and available responses for a native message dialog.
+pub struct MessageOptions {
+    pub title: str = ""
+    pub message: str = ""
+    pub kind: MessageKind = MessageKind.Information
+    pub buttons: MessageButtons = MessageButtons.Ok
+}
+
+use error
+use window
+
+/// Chooses existing files or directories. Cancellation returns Ok(none).
+pub extern fn open_files(parent: window.WindowId?, options: OpenOptions = OpenOptions {}) -> Result<[str]?, error.GuiError>
+
+/// Chooses a destination without writing the file. Cancellation returns Ok(none).
+pub extern fn save_file(parent: window.WindowId?, options: SaveOptions = SaveOptions {}) -> Result<str?, error.GuiError>
+
+/// Displays a native message dialog and returns the user's response.
+pub extern fn show_message(parent: window.WindowId?, options: MessageOptions = MessageOptions {}) -> Result<MessageAnswer, error.GuiError>

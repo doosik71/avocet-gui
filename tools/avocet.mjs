@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -46,4 +46,36 @@ export function publicDeclarations(packagePath, output) {
         declarations.push({ name, signature: declaration[1], members: members.map((match) => match[1]) });
     }
     return declarations;
+}
+
+export function copyGuiApi(directory) {
+    const library = join(directory, 'gui');
+    const declarations = publicDeclarations(root, join(directory, 'doc'));
+    cpSync(join(root, 'src'), join(library, 'src'), { recursive: true });
+    cpSync(join(root, 'Avocet.toml'), join(library, 'Avocet.toml'));
+    for (const { name, signature } of declarations) {
+        if (!signature.startsWith('pub extern fn ')) continue;
+        const module = name.slice(0, name.lastIndexOf('.'));
+        const source = module === 'gui' ? 'lib' : module.slice('gui.'.length).replaceAll('.', '/');
+        const file = join(library, 'src', source + '.avo');
+        const contents = readFileSync(file, 'utf8').replaceAll('\r\n', '\n');
+        if (!contents.includes(signature)) throw new Error(`Missing source declaration for ${name}`);
+        const stub = signature.replace(/^pub extern fn /, 'pub fn ') + ' {\n    std.process.exit(1)\n}';
+        writeFileSync(file, contents.replace(signature, () => stub));
+    }
+}
+
+export function writeExamplePackage(directory, name, source) {
+    mkdirSync(join(directory, 'src'), { recursive: true });
+    writeFileSync(join(directory, 'Avocet.toml'), `[package]
+name = "${name}"
+version = "0.0.1"
+edition = "2026"
+
+[dependencies]
+gui = { path = "../gui" }
+`);
+    const file = join(directory, 'src', 'main.avo');
+    writeFileSync(file, source);
+    return file;
 }
