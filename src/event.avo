@@ -243,6 +243,48 @@ pub enum Event {
     ThemeChanged
 }
 
+/// The next state of an event loop. Exit returns the state to the caller.
+pub enum RunControl<S> {
+    Continue(S)
+    Exit(S)
+}
+
+/// Application state that handles the next queued event.
+pub trait Handler {
+    fn handle(self, current: Event) -> Result<RunControl<Self>, error.GuiError>
+}
+
+/// Dispatches events on the main thread until the handler exits or an error occurs.
+/// The handler receives the state by value. Calling run, poll or wait within a handler returns an error.
+pub fn run<S: Handler>(handler: S) -> Result<S, error.GuiError> {
+    native_status.checked(ffi {
+        native.ag_begin_event_run()
+    }, "start event loop")?
+    defer ffi {
+        native.ag_end_event_run()
+    }
+
+    let mut state = handler
+    while true {
+        match decode_event(ffi {
+            native.ag_run_next_event()
+        })? {
+            Some(current) => {
+                match state.handle(current)? {
+                    RunControl.Continue(next) => {
+                        state = next
+                    }
+                    RunControl.Exit(final_state) => {
+                        return Ok(final_state)
+                    }
+                }
+            }
+            none => {}
+        }
+    }
+    return Ok(state)
+}
+
 /// Receives the next queued event, or none when the queue is empty.
 pub fn poll() -> Result<Event?, error.GuiError> {
     return next_event(0)
@@ -391,9 +433,12 @@ fn key_action(code: i32) -> KeyAction {
 }
 
 fn next_event(timeout: i64) -> Result<Event?, error.GuiError> {
-    let item = ffi {
+    return decode_event(ffi {
         native.ag_next_event(timeout)
-    }
+    })
+}
+
+fn decode_event(item: native.ag_event) -> Result<Event?, error.GuiError> {
     if item.kind < 0 {
         return Err(native_status.failure(item.kind, "receive event"))
     }

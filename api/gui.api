@@ -126,6 +126,8 @@ gui.event.GestureEvent	pub rotation: f32 = 0.0
 gui.event.GestureEvent	pub scale: f32 = 1.0
 gui.event.GestureEvent	pub struct GestureEvent
 gui.event.GestureEvent	pub window: gui.window.WindowId
+gui.event.Handler	pub fn handle(self, current: Event) -> Result<RunControl<Self>, gui.error.GuiError>
+gui.event.Handler	pub trait Handler
 gui.event.ImeEvent	pub enum ImeEvent
 gui.event.ImeEvent	variant Cancel(gui.window.WindowId)
 gui.event.ImeEvent	variant Commit(TextEvent)
@@ -269,6 +271,9 @@ gui.event.PointerEvent	pub position: gui.geom.Point
 gui.event.PointerEvent	pub pressure: f32? = none
 gui.event.PointerEvent	pub struct PointerEvent
 gui.event.PointerEvent	pub window: gui.window.WindowId
+gui.event.RunControl	pub enum RunControl<S>
+gui.event.RunControl	variant Continue(S)
+gui.event.RunControl	variant Exit(S)
 gui.event.ScrollEvent	pub delta: gui.geom.Point
 gui.event.ScrollEvent	pub modifiers: Modifiers = Modifiers {}
 gui.event.ScrollEvent	pub position: gui.geom.Point
@@ -291,6 +296,7 @@ gui.event.WindowEvent	variant Resized { window: gui.window.WindowId, size: gui.g
 gui.event.WindowEvent	variant ScaleChanged { window: gui.window.WindowId, scale: f32 }
 gui.event.WindowEvent	variant Unfocused(gui.window.WindowId)
 gui.event.poll	pub fn poll() -> Result<Event?, error.GuiError>
+gui.event.run	pub fn run<S: Handler>(handler: S) -> Result<S, error.GuiError>
 gui.event.wait	pub fn wait(timeout: time.Duration? = none) -> Result<Event?, error.GuiError>
 gui.geom.Insets	pub bottom: f32 = 0.0
 gui.geom.Insets	pub left: f32 = 0.0

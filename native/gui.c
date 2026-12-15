@@ -13,6 +13,7 @@ static struct ag_window *windows;
 static int64_t next_id = 1;
 static struct event_node *head, *tail;
 static bool event_allocation_failed;
+static bool event_run_active;
 
 bool ag_events_pending(void)
 {
@@ -204,7 +205,7 @@ float ag_scale_factor(int64_t id)
     return w ? w->scale : AG_CLOSED;
 }
 
-struct ag_event ag_next_event(int64_t timeout_ms)
+static struct ag_event next_event(int64_t timeout_ms)
 {
     if (!head && !event_allocation_failed) {
         if (!connect_display()) return (struct ag_event){ .kind = AG_UNAVAILABLE };
@@ -224,6 +225,37 @@ struct ag_event ag_next_event(int64_t timeout_ms)
         return (struct ag_event){ .kind = AG_UNAVAILABLE };
     }
     return (struct ag_event){ 0 };
+}
+
+struct ag_event ag_next_event(int64_t timeout_ms)
+{
+    if (event_run_active) return (struct ag_event){ .kind = AG_INVALID };
+    return next_event(timeout_ms);
+}
+
+int32_t ag_begin_event_run(void)
+{
+    if (event_run_active) return AG_INVALID;
+    if (!connect_display()) return AG_UNAVAILABLE;
+    if (backend->begin_event_run) {
+        int rc = backend->begin_event_run();
+        if (rc < 0) return rc;
+    }
+    event_run_active = true;
+    return 0;
+}
+
+struct ag_event ag_run_next_event(void)
+{
+    if (!event_run_active) return (struct ag_event){ .kind = AG_INVALID };
+    return next_event(-1);
+}
+
+void ag_end_event_run(void)
+{
+    if (!event_run_active) return;
+    if (backend->end_event_run) backend->end_event_run();
+    event_run_active = false;
 }
 
 int32_t ag_begin_frame(int64_t id)

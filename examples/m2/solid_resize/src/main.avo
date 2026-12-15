@@ -1,16 +1,28 @@
 use gui.color
+use gui.error
 use gui.event
 use gui.geom
 use gui.gfx
 use gui.window
 
+struct ResizeState {
+    id: window.WindowId
+    width: f32
+    height: f32
+    scale: f32
+    focused: bool
+    palette: i64 = 0
+    pure_solid: bool = false
+    redraws: i64 = 0
+}
+
 fn background_color(index: i64) -> color.Color {
     return match index % 5 {
-        0 => color.rgb(0.12, 0.32, 0.56)
-        1 => color.rgb(0.14, 0.45, 0.34)
-        2 => color.rgb(0.62, 0.25, 0.18)
-        3 => color.rgb(0.38, 0.22, 0.52)
-        _ => color.rgb(0.18, 0.20, 0.24)
+        0 => color.rgb(f32(0.12), f32(0.32), f32(0.56))
+        1 => color.rgb(f32(0.14), f32(0.45), f32(0.34))
+        2 => color.rgb(f32(0.62), f32(0.25), f32(0.18))
+        3 => color.rgb(f32(0.38), f32(0.22), f32(0.52))
+        _ => color.rgb(f32(0.18), f32(0.20), f32(0.24))
     }
 }
 
@@ -24,7 +36,7 @@ fn background_name(index: i64) -> str {
     }
 }
 
-fn draw_frame(id: window.WindowId, width: f32, height: f32, palette: i64, pure_solid: bool, focused: bool) -> bool {
+fn draw_frame(id: window.WindowId, width: f32, height: f32, palette: i64, pure_solid: bool, focused: bool) -> Result<(), error.GuiError> {
     let mut frame = gfx.scene()
     let bounds = geom.Rect { x: 0.0, y: 0.0, w: width, h: height }
     gfx.fill_rect(frame, bounds, gfx.Paint.Solid(background_color(palette)))
@@ -54,21 +66,105 @@ fn draw_frame(id: window.WindowId, width: f32, height: f32, palette: i64, pure_s
         gfx.fill_rect(frame, geom.Rect { x: width - marker, y: height - marker, w: marker, h: marker }, paint)
     }
 
-    match gfx.present(id, frame) {
-        Ok(_) => {
-            return true
+    return gfx.present(id, frame)
+}
+
+impl event.Handler for ResizeState {
+    fn handle(self, current: event.Event) -> Result<event.RunControl<ResizeState>, error.GuiError> {
+        let mut next = self
+        let mut needs_redraw = false
+        match current {
+            event.Event.Window(win_event) => {
+                match win_event {
+                    event.WindowEvent.Opened(_) => {
+                        println("window opened")
+                    }
+                    event.WindowEvent.Resized { window: _, size: size } => {
+                        next.width = size.w
+                        next.height = size.h
+                        let width = next.width
+                        let height = next.height
+                        let scale = next.scale
+                        println("resized: {width:.0}x{height:.0} (scale={scale:.2})")
+                    }
+                    event.WindowEvent.ScaleChanged { window: _, scale: scale } => {
+                        next.scale = scale
+                        println("scale changed: {scale:.2}")
+                    }
+                    event.WindowEvent.Focused(_) => {
+                        next.focused = true
+                        needs_redraw = true
+                    }
+                    event.WindowEvent.Unfocused(_) => {
+                        next.focused = false
+                        needs_redraw = true
+                    }
+                    event.WindowEvent.RedrawRequested(_) => {
+                        needs_redraw = true
+                    }
+                    event.WindowEvent.CloseRequested(_) => {
+                        return Ok(event.RunControl.Exit(next))
+                    }
+                    _ => {}
+                }
+            }
+            event.Event.Pointer(pointer) => {
+                match pointer.action {
+                    event.PointerAction.Down => {
+                        match pointer.button {
+                            Some(event.PointerButton.Primary) => {
+                                next.palette = (next.palette + 1) % 5
+                                needs_redraw = true
+                                println("color -> {background_name(next.palette)}")
+                            }
+                            Some(event.PointerButton.Secondary) => {
+                                next.pure_solid = not next.pure_solid
+                                needs_redraw = true
+                                println("pure_solid -> {next.pure_solid}")
+                            }
+                            _ => {}
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            event.Event.Key(key_event) => {
+                match key_event.action {
+                    event.KeyAction.Down => {
+                        match key_event.key {
+                            event.Key.Space => {
+                                next.palette = (next.palette + 1) % 5
+                                needs_redraw = true
+                                println("color -> {background_name(next.palette)}")
+                            }
+                            event.Key.C => {
+                                next.pure_solid = not next.pure_solid
+                                needs_redraw = true
+                                println("pure_solid -> {next.pure_solid}")
+                            }
+                            event.Key.Escape => {
+                                return Ok(event.RunControl.Exit(next))
+                            }
+                            _ => {}
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
         }
-        Err(e) => {
-            std.io.eprintln("present error: {e.message}")
-            return false
+
+        if needs_redraw {
+            draw_frame(next.id, next.width, next.height, next.palette, next.pure_solid, next.focused)?
+            next.redraws += 1
         }
+        return Ok(event.RunControl.Continue(next))
     }
 }
 
 pub fn main() -> i32 {
     let options = window.WindowOptions { title: "M2 Solid & Resize", width: 640.0, height: 400.0, min_size: Some(geom.Size { w: 240.0, h: 160.0 }) }
-    let opened = window.open(options)
-    let id = match opened {
+    let id = match window.open(options) {
         Ok(id) => id
         Err(e) => {
             std.io.eprintln("open error: {e.message}")
@@ -76,20 +172,17 @@ pub fn main() -> i32 {
         }
     }
 
-    let mut width: f32 = options.width
-    let mut height: f32 = options.height
-    let mut scale: f32 = match window.scale_factor(id) {
+    let width = options.width
+    let height = options.height
+    let scale = match window.scale_factor(id) {
         Ok(value) => value
-        Err(_) => 1.0
+        Err(_) => f32(1.0)
     }
-    let mut focused = match window.is_focused(id) {
+    let focused = match window.is_focused(id) {
         Ok(value) => value
         Err(_) => true
     }
-    let mut palette: i64 = 0
-    let mut pure_solid = false
-    let mut redraws: i64 = 0
-    let mut running = true
+    let initial = ResizeState { id: id, width: width, height: height, scale: scale, focused: focused }
 
     println("=== M2 Solid Color & Resize Demo ===")
     println("Initial: {width:.0}x{height:.0} logical px, scale={scale:.2}")
@@ -99,103 +192,18 @@ pub fn main() -> i32 {
     println("  Drag window edges   : Verify resize redraw and logical bounds alignment")
     println("  Esc / Close button  : Exit")
 
-    while running {
-        let mut needs_redraw = false
-        match event.wait(none) {
-            Ok(Some(event.Event.Window(win_event))) => {
-                match win_event {
-                    event.WindowEvent.Opened(_) => {
-                        println("window opened")
-                    }
-                    event.WindowEvent.Resized { window: _, size: size } => {
-                        width = size.w
-                        height = size.h
-                        needs_redraw = true
-                        println("resized: {width:.0}x{height:.0} (scale={scale:.2})")
-                    }
-                    event.WindowEvent.ScaleChanged { window: _, scale: next_scale } => {
-                        scale = next_scale
-                        needs_redraw = true
-                        println("scale changed: {scale:.2}")
-                    }
-                    event.WindowEvent.Focused(_) => {
-                        focused = true
-                        needs_redraw = true
-                    }
-                    event.WindowEvent.Unfocused(_) => {
-                        focused = false
-                        needs_redraw = true
-                    }
-                    event.WindowEvent.RedrawRequested(_) => {
-                        needs_redraw = true
-                    }
-                    event.WindowEvent.CloseRequested(_) => {
-                        running = false
-                    }
-                    _ => {}
-                }
-            }
-            Ok(Some(event.Event.Pointer(pointer))) => {
-                match pointer.action {
-                    event.PointerAction.Down => {
-                        match pointer.button {
-                            Some(event.PointerButton.Primary) => {
-                                palette = (palette + 1) % 5
-                                needs_redraw = true
-                                println("color -> {background_name(palette)}")
-                            }
-                            Some(event.PointerButton.Secondary) => {
-                                pure_solid = not pure_solid
-                                needs_redraw = true
-                                println("pure_solid -> {pure_solid}")
-                            }
-                            _ => {}
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            Ok(Some(event.Event.Key(key_event))) => {
-                match key_event.action {
-                    event.KeyAction.Down => {
-                        match key_event.key {
-                            event.Key.Space => {
-                                palette = (palette + 1) % 5
-                                needs_redraw = true
-                                println("color -> {background_name(palette)}")
-                            }
-                            event.Key.C => {
-                                pure_solid = not pure_solid
-                                needs_redraw = true
-                                println("pure_solid -> {pure_solid}")
-                            }
-                            event.Key.Escape => {
-                                running = false
-                            }
-                            _ => {}
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            Ok(_) => {}
-            Err(e) => {
-                std.io.eprintln("event error: {e.message}")
-                return 1
-            }
-        }
-
-        if running and needs_redraw {
-            if not draw_frame(id, width, height, palette, pure_solid, focused) {
-                return 1
-            }
-            redraws += 1
+    let result = event.run<ResizeState>(initial)
+    let closed = window.close(id)
+    let final_state = match result {
+        Ok(state) => state
+        Err(e) => {
+            std.io.eprintln("event loop error: {e.message}")
+            return 1
         }
     }
-
-    match window.close(id) {
+    match closed {
         Ok(_) => {
-            println("closed cleanly after {redraws} frames")
+            println("closed cleanly after {final_state.redraws} frames")
             return 0
         }
         Err(e) => {

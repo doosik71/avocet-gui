@@ -27,13 +27,11 @@ node --test tools/api-snapshot.test.mjs
 
 ## `check-readme.mjs`
 
-저장소 루트 `README.md`에서 `<!-- avocet:typecheck -->` 표시가 붙은 카운터 예제를 타입 검사합니다. `target/api-check-*/`에 라이브러리와 소비자 패키지 사본을 만들고, 사본의 공개 `extern` 함수에 호출 시 곧바로 종료하는 본문을 붙입니다. [프로젝트 README](../README.md)
+저장소 루트 `README.md`에서 `<!-- avocet:typecheck -->` 표시가 붙은 창 예제를 `target/readme-check-*/`의 소비자 패키지로 복사합니다. 현재 `gui` 라이브러리에 연결해 실행 파일을 빌드합니다. 먼저 현재 OS용 네이티브 라이브러리를 빌드해야 합니다. [프로젝트 README](../README.md)
 
 ```sh
 node tools/check-readme.mjs
 ```
-
-알려진 P4 기본 인자 진단을 받은 버튼 호출에는 사본에서 props를 명시해 다시 검사합니다. 알려진 네이티브 코드 생성 진단 `E4017`은 별도로 표시하고 `avocet doc`으로 타입 검사 결과를 확인합니다.
 
 ## `check-design.mjs`
 

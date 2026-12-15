@@ -75,7 +75,7 @@ export function copyGuiApi(directory) {
     }
 }
 
-export function writeExamplePackage(directory, name, source) {
+export function writeExamplePackage(directory, name, source, guiPath = '../gui') {
     mkdirSync(join(directory, 'src'), { recursive: true });
     writeFileSync(join(directory, 'Avocet.toml'), `[package]
 name = "${name}"
@@ -83,7 +83,7 @@ version = "0.0.1"
 edition = "2026"
 
 [dependencies]
-gui = { path = "../gui" }
+gui = { path = ${JSON.stringify(guiPath)} }
 `);
     const file = join(directory, 'src', 'main.avo');
     writeFileSync(file, source);

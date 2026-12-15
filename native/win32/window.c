@@ -15,6 +15,17 @@ struct win_window {
     bool ready, inside, dragging;
 };
 
+struct win_event_run {
+    LPVOID app_fiber, pump_fiber;
+    HWND sizing_window;
+    int64_t timeout;
+    int status;
+    unsigned message_depth, sizing_depth;
+    bool converted_thread, inside_message, stopping;
+};
+
+static struct win_event_run event_run;
+
 static struct win_window *state(struct ag_window *w) { return w->platform; }
 
 static wchar_t *wide(const char *utf8)
@@ -120,7 +131,7 @@ static void paint(struct ag_window *w, HWND hwnd)
     EndPaint(hwnd, &paint_info);
 }
 
-static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+static LRESULT handle_window_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     struct ag_window *w = (void *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
     if (msg == WM_NCCREATE) {
@@ -232,6 +243,31 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     }
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    if (!event_run.pump_fiber || GetCurrentFiber() != event_run.pump_fiber)
+        return handle_window_message(hwnd, msg, wp, lp);
+
+    unsigned depth = ++event_run.message_depth;
+    LRESULT result = handle_window_message(hwnd, msg, wp, lp);
+    --event_run.message_depth;
+
+    if (msg == WM_ENTERSIZEMOVE) {
+        event_run.sizing_window = hwnd;
+        event_run.sizing_depth = depth;
+    }
+    if (msg == WM_EXITSIZEMOVE && event_run.sizing_window == hwnd) event_run.sizing_window = NULL;
+    if (event_run.sizing_window && depth == event_run.sizing_depth &&
+        !event_run.stopping && ag_events_pending()) {
+        // Yield at the sizing loop's message boundary. Synchronously nested messages
+        // may still have a parent handler using window state.
+        event_run.inside_message = true;
+        SwitchToFiber(event_run.app_fiber);
+        event_run.inside_message = false;
+    }
+    return result;
 }
 
 static bool connect_win32(void)
@@ -376,7 +412,7 @@ static int show_win32(struct ag_window *w, bool visible)
     return 0;
 }
 
-static int pump_win32(int64_t timeout)
+static int pump_messages(int64_t timeout)
 {
     ULONGLONG start = GetTickCount64();
     for (;;) {
@@ -385,9 +421,10 @@ static int pump_win32(int64_t timeout)
             if (msg.message == WM_QUIT) return AG_UNAVAILABLE;
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
-            if (ag_events_pending()) return 0;
+            if (event_run.stopping || ag_events_pending()) return 0;
         }
-        if (timeout == 0) return 0;
+        // PeekMessage also dispatches sent messages without returning a queued message.
+        if (event_run.stopping || ag_events_pending() || timeout == 0) return 0;
         DWORD wait = INFINITE;
         if (timeout > 0) {
             ULONGLONG elapsed = GetTickCount64() - start;
@@ -400,6 +437,54 @@ static int pump_win32(int64_t timeout)
     }
 }
 
+static VOID WINAPI event_pump_fiber(LPVOID unused)
+{
+    (void)unused;
+    for (;;) {
+        event_run.status = pump_messages(event_run.timeout);
+        SwitchToFiber(event_run.app_fiber);
+    }
+}
+
+static int begin_event_run_win32(void)
+{
+    LPVOID pump = CreateFiberEx(0, 0, FIBER_FLAG_FLOAT_SWITCH, event_pump_fiber, NULL);
+    if (!pump) return AG_UNAVAILABLE;
+    bool converted = !IsThreadAFiber();
+    LPVOID app = converted ? ConvertThreadToFiberEx(NULL, FIBER_FLAG_FLOAT_SWITCH) : GetCurrentFiber();
+    if (!app) {
+        DeleteFiber(pump);
+        return AG_UNAVAILABLE;
+    }
+    event_run = (struct win_event_run){ .app_fiber = app, .pump_fiber = pump, .converted_thread = converted };
+    return 0;
+}
+
+static void end_event_run_win32(void)
+{
+    if (event_run.inside_message) {
+        // Unwind the system's sizing loop before freeing the suspended stack.
+        event_run.stopping = true;
+        HWND hwnd = event_run.sizing_window;
+        if (IsWindow(hwnd)) {
+            SendMessageW(hwnd, WM_CANCELMODE, 0, 0);
+            PostMessageW(hwnd, WM_NULL, 0, 0);
+        }
+        SwitchToFiber(event_run.pump_fiber);
+    }
+    DeleteFiber(event_run.pump_fiber);
+    if (event_run.converted_thread) ConvertFiberToThread();
+    event_run = (struct win_event_run){ 0 };
+}
+
+static int pump_win32(int64_t timeout)
+{
+    if (!event_run.pump_fiber) return pump_messages(timeout);
+    event_run.timeout = timeout;
+    SwitchToFiber(event_run.pump_fiber);
+    return event_run.inside_message ? 0 : event_run.status;
+}
+
 static int present_win32(struct ag_window *w)
 {
     return InvalidateRect(state(w)->handle, NULL, FALSE) ? 0 : AG_IO;
@@ -407,5 +492,6 @@ static int present_win32(struct ag_window *w)
 
 const struct ag_backend ag_win32 = {
     connect_win32, open_win32, close_win32, title_win32, size_win32, position_win32,
-    fullscreen_win32, minimize_win32, show_win32, pump_win32, present_win32
+    fullscreen_win32, minimize_win32, show_win32, pump_win32, present_win32,
+    begin_event_run_win32, end_event_run_win32
 };

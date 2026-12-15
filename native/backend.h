@@ -29,6 +29,8 @@ struct ag_backend {
     int (*show)(struct ag_window *, bool);
     int (*pump)(int64_t timeout_ms);
     int (*present)(struct ag_window *);
+    int (*begin_event_run)(void);
+    void (*end_event_run)(void);
 };
 
 extern const struct ag_backend ag_win32;

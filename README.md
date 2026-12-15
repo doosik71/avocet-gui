@@ -14,55 +14,54 @@
 
 ## 예제
 
-상태(`Counter`), 메시지(`Msg`), 상태 갱신(`update`), 화면 선언(`view`)으로 앱을 구성합니다.
+`gui.event.run`은 `Handler`를 구현한 상태를 받아 이벤트를 전달합니다. 이 예제는 창 크기가 바뀌면 새 크기를 저장하고 `RedrawRequested`에서 창 전체를 채웁니다.
 
 <!-- avocet:typecheck -->
 ```avocet
-use gui
-use gui.ui
-use gui.cmd
-use gui.layout
+use gui.color
+use gui.error
+use gui.event
+use gui.geom
+use gui.gfx
 use gui.window
 
-struct Counter {
-    count: i64 = 0
+struct Demo {
+    id: window.WindowId
+    size: geom.Size
 }
 
-enum Msg {
-    Increment
-    Decrement
-    Reset
-}
-
-fn update(state: Counter, msg: Msg) -> (Counter, cmd.Cmd<Msg>) {
-    let mut next = state
-    match msg {
-        Msg.Increment => { next.count += 1 }
-        Msg.Decrement => { next.count -= 1 }
-        Msg.Reset => { next.count = 0 }
+impl event.Handler for Demo {
+    fn handle(self, current: event.Event) -> Result<event.RunControl<Demo>, error.GuiError> {
+        match current {
+            event.Event.Window(event.WindowEvent.Resized { window: _, size: size }) => {
+                return Ok(event.RunControl.Continue(Demo { id: self.id, size: size }))
+            }
+            event.Event.Window(event.WindowEvent.RedrawRequested(_)) => {
+                let mut scene = gfx.scene()
+                let bounds = geom.Rect { w: self.size.w, h: self.size.h }
+                gfx.fill_rect(scene, bounds, gfx.Paint.Solid(color.hex(0x2468A0)))
+                gfx.present(self.id, scene)?
+            }
+            event.Event.Window(event.WindowEvent.CloseRequested(_)) => {
+                return Ok(event.RunControl.Exit(self))
+            }
+            _ => {}
+        }
+        return Ok(event.RunControl.Continue(self))
     }
-    return (next, cmd.empty<Msg>())
 }
 
-fn view(state: Counter) -> ui.Node<Msg> {
-    return ui.column<Msg>([
-        ui.text<Msg>("Count: {state.count}", ui.Text { size: 32.0 }),
-        ui.row<Msg>([
-            ui.button<Msg>("-", Msg.Decrement),
-            ui.button<Msg>("+", Msg.Increment),
-            ui.button<Msg>("Reset", Msg.Reset, ui.Button { variant: ui.Variant.Ghost }),
-        ], ui.Row { gap: 8.0 }),
-    ], ui.Column { gap: 16.0, align: layout.Align.Center })
+fn run_demo() -> Result<(), error.GuiError> {
+    let options = window.WindowOptions { title: "Avocet GUI", width: 640.0, height: 400.0 }
+    let id = window.open(options)?
+    let result = event.run<Demo>(Demo { id: id, size: geom.Size { w: options.width, h: options.height } })
+    let closed = window.close(id)
+    result?
+    return closed
 }
 
 pub fn main() -> i32 {
-    let app = gui.App<Counter, Msg> {
-        state: Counter {},
-        update: update,
-        view: view,
-        window: window.WindowOptions { title: "Counter", width: 360.0, height: 240.0 },
-    }
-    match gui.run(app) {
+    match run_demo() {
         Ok(_) => { return 0 }
         Err(e) => {
             std.io.eprintln("gui error: {e.message}")
@@ -72,9 +71,15 @@ pub fn main() -> i32 {
 }
 ```
 
-`update`는 이전 상태를 받아 새 상태를 반환합니다. Avocet의 가변 값 의미론(MVS)과 Perceus 재사용(FBIP) 덕분에 상태를 다른 곳에서 공유하지 않으면 복사 없이 제자리에서 갱신됩니다. `view`는 상태로부터 화면 트리를 값으로 만들며, 라이브러리가 이전 트리와 비교해 바뀐 부분만 레이아웃하고 다시 그립니다.
+`Continue`는 다음 이벤트에서 사용할 상태를 넘기고, `Exit`는 이벤트 루프를 끝냅니다. [RFC 0001](docs/rfcs/0001-event-run.md)
 
-카운터는 M4의 실행 예제입니다. 현재는 `node tools/check-readme.mjs`로 API 사용 형태를 타입 검사할 수 있습니다. [M4 완료 기준](docs/milestone.md#m4-선언형-ui-핵심-v040)
+[네이티브 라이브러리를 빌드한 뒤](examples/m2/README.md#실행-방법) 저장소 루트에서 같은 API를 사용하는 `solid_resize`를 실행할 수 있습니다.
+
+```sh
+avocet run examples/m2/solid_resize
+```
+
+선언형 `gui.run`의 사용 형태는 [M4 카운터 설계 예제](examples/design/counter.avo)에서 볼 수 있습니다.
 
 ## 설계 원칙
 
@@ -111,7 +116,7 @@ Avocet은 문장을 줄바꿈으로 구분하고, 선택 값은 `Some(value)`와
 | `gui.geom` | 기하 값 타입 | `Point`, `Size`, `Rect`, `Insets`, `Transform` |
 | `gui.color` | 색과 그라디언트 | `Color`, `rgb`, `rgba`, `hex`, `mix`, `Gradient` |
 | `gui.window` | 창·모니터·커서 (저수준) | `WindowId`, `WindowOptions`, `open`, `close`, `set_title`, `set_size`, `set_fullscreen`, `scale_factor`, `monitors`, `Cursor` |
-| `gui.event` | 입력·창 이벤트 (저수준) | `Event`, `PointerEvent`, `KeyEvent`, `Key`, `Modifiers`, `ImeEvent`, `poll`, `wait` |
+| `gui.event` | 입력·창 이벤트 (저수준) | `Event`, `PointerEvent`, `KeyEvent`, `Key`, `Modifiers`, `ImeEvent`, `poll`, `wait`, `Handler`, `RunControl`, `run` |
 | `gui.gfx` | 2D 그리기 모델 | `Scene`, `Paint`, `Path`, `Stroke`, `Shadow`, `fill_rect`, `fill_path`, `stroke_path`, `draw_text`, `draw_image`, `push_clip`, `push_transform`, `push_layer`, `present` |
 | `gui.text` | 글꼴·텍스트 배치 | `Font`, `FontWeight`, `TextStyle`, `Span`, `load_font`, `measure` |
 | `gui.image` | 이미지 디코딩 | `Image`, `load`, `decode`, `from_rgba` (PNG, JPEG, SVG) |
@@ -155,7 +160,7 @@ Avocet은 문장을 줄바꿈으로 구분하고, 선택 값은 `Some(value)`와
 
 위젯, 레이아웃, 트리 비교, 스타일, 애니메이션, 이벤트 분배는 모두 Avocet으로 작성합니다. `native/`는 OS와 GPU API에 닿는 부분만 담는 얇은 C 계층이며, 다음 이유로 필요합니다.
 
-- `WndProc`과 Wayland 리스너는 C 계층에서 플랫폼 이벤트를 받아 공통 큐에 넣습니다. Avocet은 `event.poll`이나 `event.wait`로 이벤트를 읽습니다.
+- `WndProc`과 Wayland 리스너는 C 계층에서 플랫폼 이벤트를 받아 공통 큐에 넣습니다. Avocet은 `event.poll`·`event.wait`로 이벤트를 직접 읽거나 `event.run`으로 핸들러에 전달합니다.
 - C 계층은 플랫폼 API에 맞춰 창을 제어하고 CPU 프레임 버퍼를 표시합니다. Avocet은 논리 픽셀로 기록한 그리기 명령을 C 함수에 전달합니다.
 
 C 계층의 경계는 내부 구현이므로, FFI 기능이 늘어나 경계를 옮기더라도 공개 API는 바뀌지 않습니다.
@@ -258,8 +263,8 @@ node tools/check-design.mjs
 ```
 
 - API 스냅숏은 [`api/gui.api`](api/gui.api)에 저장합니다. 기존 항목의 변경·삭제는 검사에 실패하고 새 항목의 추가는 통과합니다. 승인된 기준 변경은 `node tools/api-snapshot.mjs --write`로 반영합니다.
-- README 검사는 표시된 카운터 예제를 `target/` 아래의 별도 소비자 패키지에서 타입 검사합니다. 복사한 라이브러리의 공개 `extern` 함수는 호출 시 즉시 종료합니다. P4 진단을 받으면 해당 버튼 호출에 props를 명시해 다시 검사합니다. 카운터 진입점에서 알려진 네이티브 코드 생성 제한(E4017)이 나오면 이를 표시하고 `avocet doc`으로 타입 검사 결과를 확인합니다.
-- 설계 예제 검사는 같은 사본을 사용하고 각 예제를 별도 소비자 패키지로 타입 검사합니다. [설계 예제](examples/design)
+- README 검사는 코드 블록을 `target/` 아래의 별도 소비자 패키지에 복사하고, 현재 `gui` 패키지에 연결해 네이티브 실행 파일을 빌드합니다.
+- 설계 예제 검사는 `extern` 선언을 대체한 라이브러리 사본을 사용해 각 예제를 타입 검사합니다. [설계 예제](examples/design)
 - 컴파일러 버전별 지원 여부는 `avocet test --manifest-path tests/prerequisite/Avocet.toml`로 검사합니다. [선행 조건 테스트 안내](tests/prerequisite/README.md)
 
 ## 문서

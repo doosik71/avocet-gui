@@ -15,6 +15,13 @@ if(WIN32)
     target_sources(avogui PRIVATE win32/window.c)
     target_link_libraries(avogui PRIVATE user32 gdi32)
     set_target_properties(avogui PROPERTIES PREFIX "" WINDOWS_EXPORT_ALL_SYMBOLS ON)
+
+    add_executable(avogui_event_run_test EXCLUDE_FROM_ALL tests/win32_event_run.c)
+    target_link_libraries(avogui_event_run_test PRIVATE avogui user32)
+    set_target_properties(avogui_event_run_test PROPERTIES
+        C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF
+        RUNTIME_OUTPUT_DIRECTORY "$<1:${CMAKE_BINARY_DIR}/lib>"
+    )
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(DESKTOP REQUIRED IMPORTED_TARGET wayland-client wayland-cursor xkbcommon x11)

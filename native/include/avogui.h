@@ -112,6 +112,9 @@ int32_t ag_is_focused(int64_t id);
 float ag_scale_factor(int64_t id);
 
 struct ag_event ag_next_event(int64_t timeout_ms);
+int32_t ag_begin_event_run(void);
+struct ag_event ag_run_next_event(void);
+void ag_end_event_run(void);
 
 int32_t ag_begin_frame(int64_t id);
 int32_t ag_fill_rect(int64_t id, float x, float y, float width, float height,
