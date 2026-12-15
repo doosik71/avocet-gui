@@ -5,7 +5,9 @@
 /docs/*.pdf
 /PROMPTS.md
 /target/
+/native/build/
 /tests/local_dependency/Avocet.lock
+/examples/window-events/Avocet.lock
 /tests/prerequisite/Avocet.lock
 /tests/prerequisite/target/
 __pycache__/

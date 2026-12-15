@@ -1,0 +1,411 @@
+#define WIN32_LEAN_AND_MEAN
+#define _WIN32_WINNT 0x0A00
+#include <windows.h>
+#include <windowsx.h>
+#include "backend.h"
+#include <limits.h>
+#include <stdlib.h>
+
+static const wchar_t window_class[] = L"AvocetGUI.Window";
+
+struct win_window {
+    HWND handle;
+    DWORD style;
+    WINDOWPLACEMENT placement;
+    bool ready, inside, dragging;
+};
+
+static struct win_window *state(struct ag_window *w) { return w->platform; }
+
+static wchar_t *wide(const char *utf8)
+{
+    int size = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8, -1, NULL, 0);
+    if (!size) return NULL;
+    wchar_t *result = malloc((size_t)size * sizeof *result);
+    if (result && !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8, -1, result, size)) {
+        free(result);
+        return NULL;
+    }
+    return result;
+}
+
+static int modifiers(void)
+{
+    return ((GetKeyState(VK_SHIFT) < 0) ? AG_SHIFT : 0) |
+           ((GetKeyState(VK_CONTROL) < 0) ? AG_CONTROL : 0) |
+           ((GetKeyState(VK_MENU) < 0) ? AG_ALT : 0) |
+           ((GetKeyState(VK_LWIN) < 0 || GetKeyState(VK_RWIN) < 0) ? AG_SUPER : 0);
+}
+
+static int key_code(WPARAM key)
+{
+    if (key >= 'A' && key <= 'Z') return AG_KEY_A + (int)(key - 'A');
+    if (key >= '0' && key <= '9') return AG_KEY_DIGIT0 + (int)(key - '0');
+    if (key >= VK_F1 && key <= VK_F24) return AG_KEY_F1 + (int)(key - VK_F1);
+    switch (key) {
+    case VK_UP: return AG_KEY_UP_ARROW;
+    case VK_DOWN: return AG_KEY_DOWN_ARROW;
+    case VK_LEFT: return AG_KEY_LEFT_ARROW;
+    case VK_RIGHT: return AG_KEY_RIGHT_ARROW;
+    case VK_HOME: return AG_KEY_HOME;
+    case VK_END: return AG_KEY_END;
+    case VK_PRIOR: return AG_KEY_PAGE_UP;
+    case VK_NEXT: return AG_KEY_PAGE_DOWN;
+    case VK_BACK: return AG_KEY_BACKSPACE;
+    case VK_DELETE: return AG_KEY_DELETE;
+    case VK_INSERT: return AG_KEY_INSERT;
+    case VK_TAB: return AG_KEY_TAB;
+    case VK_RETURN: return AG_KEY_ENTER;
+    case VK_ESCAPE: return AG_KEY_ESCAPE;
+    case VK_SPACE: return AG_KEY_SPACE;
+    case VK_OEM_MINUS: return AG_KEY_MINUS;
+    case VK_OEM_PLUS: return AG_KEY_EQUAL;
+    case VK_OEM_4: return AG_KEY_LEFT_BRACKET;
+    case VK_OEM_6: return AG_KEY_RIGHT_BRACKET;
+    case VK_OEM_5:
+    case VK_OEM_102: return AG_KEY_BACKSLASH;
+    case VK_OEM_1: return AG_KEY_SEMICOLON;
+    case VK_OEM_7: return AG_KEY_QUOTE;
+    case VK_OEM_COMMA: return AG_KEY_COMMA;
+    case VK_OEM_PERIOD: return AG_KEY_PERIOD;
+    case VK_OEM_2: return AG_KEY_SLASH;
+    case VK_OEM_3: return AG_KEY_BACKTICK;
+    case VK_SHIFT: return AG_KEY_SHIFT;
+    case VK_CONTROL: return AG_KEY_CONTROL;
+    case VK_MENU: return AG_KEY_ALT;
+    case VK_LWIN:
+    case VK_RWIN: return AG_KEY_SUPER;
+    case VK_CAPITAL: return AG_KEY_CAPS_LOCK;
+    case VK_NUMLOCK: return AG_KEY_NUM_LOCK;
+    case VK_SCROLL: return AG_KEY_SCROLL_LOCK;
+    case VK_SNAPSHOT: return AG_KEY_PRINT_SCREEN;
+    case VK_PAUSE: return AG_KEY_PAUSE;
+    default: return 0;
+    }
+}
+
+static void pointer(struct ag_window *w, int action, int button, LPARAM lp)
+{
+    ag_input(w, AG_POINTER, action, button, modifiers(), 0,
+             GET_X_LPARAM(lp) / w->scale, GET_Y_LPARAM(lp) / w->scale, 0, 0);
+}
+
+static RECT outer_rect(const struct ag_window *w, DWORD style, float width, float height)
+{
+    RECT result = { 0, 0, ag_pixels(width, w->scale), ag_pixels(height, w->scale) };
+    AdjustWindowRectExForDpi(&result, style, FALSE, 0, (UINT)(w->scale * 96 + 0.5f));
+    return result;
+}
+
+static void paint(struct ag_window *w, HWND hwnd)
+{
+    PAINTSTRUCT paint_info;
+    HDC dc = BeginPaint(hwnd, &paint_info);
+    if (w->pixels) {
+        RECT rect;
+        GetClientRect(hwnd, &rect);
+        BITMAPINFO bitmap = { 0 };
+        bitmap.bmiHeader.biSize = sizeof bitmap.bmiHeader;
+        bitmap.bmiHeader.biWidth = w->pixel_width;
+        bitmap.bmiHeader.biHeight = -w->pixel_height;
+        bitmap.bmiHeader.biPlanes = 1;
+        bitmap.bmiHeader.biBitCount = 32;
+        bitmap.bmiHeader.biCompression = BI_RGB;
+        StretchDIBits(dc, 0, 0, rect.right, rect.bottom, 0, 0, w->pixel_width, w->pixel_height,
+                      w->pixels, &bitmap, DIB_RGB_COLORS, SRCCOPY);
+    } else {
+        FillRect(dc, &paint_info.rcPaint, (HBRUSH)GetStockObject(BLACK_BRUSH));
+        if (state(w)->ready) ag_emit(w, AG_REDRAW, 0, 0);
+    }
+    EndPaint(hwnd, &paint_info);
+}
+
+static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    struct ag_window *w = (void *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    if (msg == WM_NCCREATE) {
+        w = ((CREATESTRUCTW *)lp)->lpCreateParams;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)w);
+        state(w)->handle = hwnd;
+        w->scale = GetDpiForWindow(hwnd) / 96.0f;
+        if (w->scale <= 0) w->scale = 1;
+    }
+    if (!w) return DefWindowProcW(hwnd, msg, wp, lp);
+    struct win_window *win = state(w);
+    if (msg == WM_PAINT) {
+        paint(w, hwnd);
+        return 0;
+    }
+    if (msg == WM_ERASEBKGND) return 1;
+    if (msg == WM_GETMINMAXINFO && !w->fullscreen) {
+        MINMAXINFO *info = (void *)lp;
+        if (w->min_width) {
+            RECT min = outer_rect(w, win->style, w->min_width, w->min_height);
+            info->ptMinTrackSize = (POINT){ min.right - min.left, min.bottom - min.top };
+        }
+        if (w->max_width) {
+            RECT max = outer_rect(w, win->style, w->max_width, w->max_height);
+            info->ptMaxTrackSize = (POINT){ max.right - max.left, max.bottom - max.top };
+        }
+        return 0;
+    }
+    if (!win->ready) return DefWindowProcW(hwnd, msg, wp, lp);
+    switch (msg) {
+    case WM_CLOSE:
+        ag_emit(w, AG_CLOSE_REQUESTED, 0, 0);
+        return 0;
+    case WM_SETFOCUS:
+    case WM_KILLFOCUS:
+        ag_focus(w, msg == WM_SETFOCUS);
+        break;
+    case WM_SIZE:
+        if (wp != SIZE_MINIMIZED && LOWORD(lp) && HIWORD(lp))
+            ag_resize(w, LOWORD(lp) / w->scale, HIWORD(lp) / w->scale);
+        break;
+    case WM_MOVE:
+        if (!IsIconic(hwnd)) ag_emit(w, AG_MOVED, GET_X_LPARAM(lp) / w->scale, GET_Y_LPARAM(lp) / w->scale);
+        break;
+    case WM_DPICHANGED: {
+        const RECT *rect = (const void *)lp;
+        ag_scale(w, HIWORD(wp) / 96.0f);
+        SetWindowPos(hwnd, NULL, rect->left, rect->top, rect->right - rect->left, rect->bottom - rect->top,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+        return 0;
+    }
+    case WM_MOUSEMOVE:
+        if (!win->inside) {
+            TRACKMOUSEEVENT track = { sizeof track, TME_LEAVE, hwnd, 0 };
+            win->inside = TrackMouseEvent(&track) != 0;
+            pointer(w, AG_POINTER_ENTER, 0, lp);
+        }
+        pointer(w, AG_POINTER_MOVE, 0, lp);
+        break;
+    case WM_MOUSELEAVE: {
+        POINT point;
+        GetCursorPos(&point);
+        ScreenToClient(hwnd, &point);
+        ag_input(w, AG_POINTER, AG_POINTER_LEAVE, 0, modifiers(), 0, point.x / w->scale, point.y / w->scale, 0, 0);
+        win->inside = false;
+        break;
+    }
+    case WM_CAPTURECHANGED:
+        if (win->dragging) {
+            POINT point;
+            GetCursorPos(&point);
+            ScreenToClient(hwnd, &point);
+            ag_input(w, AG_POINTER, AG_POINTER_CANCEL, 0, modifiers(), 0, point.x / w->scale, point.y / w->scale, 0, 0);
+            win->dragging = false;
+        }
+        break;
+    case WM_LBUTTONDOWN: case WM_RBUTTONDOWN: case WM_MBUTTONDOWN: case WM_XBUTTONDOWN:
+    case WM_LBUTTONUP: case WM_RBUTTONUP: case WM_MBUTTONUP: case WM_XBUTTONUP: {
+        bool down = msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN || msg == WM_XBUTTONDOWN;
+        int button = AG_PRIMARY;
+        if (msg == WM_RBUTTONDOWN || msg == WM_RBUTTONUP) button = AG_SECONDARY;
+        if (msg == WM_MBUTTONDOWN || msg == WM_MBUTTONUP) button = AG_MIDDLE;
+        if (msg == WM_XBUTTONDOWN || msg == WM_XBUTTONUP)
+            button = GET_XBUTTON_WPARAM(wp) == XBUTTON1 ? AG_BACK : AG_FORWARD;
+        if (down) {
+            SetCapture(hwnd);
+            win->dragging = true;
+        }
+        pointer(w, down ? AG_POINTER_DOWN : AG_POINTER_UP, button, lp);
+        if (!down && !(wp & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON | MK_XBUTTON1 | MK_XBUTTON2))) {
+            win->dragging = false;
+            if (GetCapture() == hwnd) ReleaseCapture();
+        }
+        return msg == WM_XBUTTONDOWN || msg == WM_XBUTTONUP;
+    }
+    case WM_MOUSEWHEEL: case WM_MOUSEHWHEEL: {
+        POINT point = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+        ScreenToClient(hwnd, &point);
+        float delta = GET_WHEEL_DELTA_WPARAM(wp) * (40.0f / WHEEL_DELTA);
+        ag_input(w, AG_SCROLL, 0, 0, modifiers(), 0, point.x / w->scale, point.y / w->scale,
+                 msg == WM_MOUSEHWHEEL ? delta : 0, msg == WM_MOUSEWHEEL ? -delta : 0);
+        return 0;
+    }
+    case WM_KEYDOWN: case WM_SYSKEYDOWN: case WM_KEYUP: case WM_SYSKEYUP: {
+        int action = msg == WM_KEYUP || msg == WM_SYSKEYUP ? AG_KEY_UP :
+            ((lp & (1L << 30)) ? AG_KEY_REPEAT : AG_KEY_DOWN);
+        ag_input(w, AG_KEY, action, key_code(wp), modifiers(), (int)wp, 0, 0, 0, 0);
+        break; /* Keep system shortcuts, including Alt+F4. */
+    }
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static bool connect_win32(void)
+{
+    WNDCLASSW cls = { 0 };
+    cls.lpfnWndProc = window_proc;
+    cls.hInstance = GetModuleHandleW(NULL);
+    cls.hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32512));
+    cls.lpszClassName = window_class;
+    return RegisterClassW(&cls) != 0 || GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
+}
+
+static int size_win32(struct ag_window *w, float width, float height)
+{
+    struct win_window *win = state(w);
+    if (w->fullscreen) return AG_UNSUPPORTED;
+    DPI_AWARENESS_CONTEXT old = SetThreadDpiAwarenessContext(GetWindowDpiAwarenessContext(win->handle));
+    RECT rect = outer_rect(w, win->style, width, height);
+    bool resized = SetWindowPos(win->handle, NULL, 0, 0, rect.right - rect.left, rect.bottom - rect.top,
+                                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) != 0;
+    if (old) SetThreadDpiAwarenessContext(old);
+    return resized ? 0 : AG_IO;
+}
+
+static int change_fullscreen(struct ag_window *w, bool enabled)
+{
+    if (w->fullscreen == enabled) return 0;
+    struct win_window *win = state(w);
+    HWND handle = win->handle;
+    if (enabled) {
+        MONITORINFO info = { .cbSize = sizeof info };
+        win->placement.length = sizeof win->placement;
+        if (!GetWindowPlacement(handle, &win->placement) ||
+            !GetMonitorInfoW(MonitorFromWindow(handle, MONITOR_DEFAULTTONEAREST), &info)) return AG_IO;
+        SetWindowLongPtrW(handle, GWL_STYLE, (GetWindowLongPtrW(handle, GWL_STYLE) & WS_VISIBLE) | WS_POPUP);
+        w->fullscreen = true;
+        RECT r = info.rcMonitor;
+        if (SetWindowPos(handle, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top,
+                         SWP_FRAMECHANGED | SWP_NOACTIVATE)) return 0;
+        w->fullscreen = false;
+        SetWindowLongPtrW(handle, GWL_STYLE, win->style | (w->visible ? WS_VISIBLE : 0));
+        return AG_IO;
+    }
+    SetWindowLongPtrW(handle, GWL_STYLE, win->style | (w->visible ? WS_VISIBLE : 0));
+    w->fullscreen = false;
+    if (!w->visible) win->placement.showCmd = SW_HIDE;
+    return SetWindowPlacement(handle, &win->placement) &&
+           SetWindowPos(handle, NULL, 0, 0, 0, 0,
+                        SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) ? 0 : AG_IO;
+}
+
+static int fullscreen_win32(struct ag_window *w, bool enabled)
+{
+    HWND handle = state(w)->handle;
+    DPI_AWARENESS_CONTEXT old = SetThreadDpiAwarenessContext(GetWindowDpiAwarenessContext(handle));
+    int rc = change_fullscreen(w, enabled);
+    if (old) SetThreadDpiAwarenessContext(old);
+    return rc;
+}
+
+static int open_win32(struct ag_window *w, const char *title)
+{
+    struct win_window *win = calloc(1, sizeof *win);
+    wchar_t *caption = wide(title);
+    if (!win || !caption) {
+        free(win);
+        free(caption);
+        return AG_INVALID;
+    }
+    w->platform = win;
+    win->style = w->decorations ? WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX : WS_POPUP;
+    if (w->resizable) win->style |= WS_THICKFRAME | WS_MAXIMIZEBOX;
+    DPI_AWARENESS_CONTEXT old = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    bool fullscreen = w->fullscreen;
+    w->fullscreen = false;
+    HWND handle = CreateWindowExW(0, window_class, caption, win->style, CW_USEDEFAULT, CW_USEDEFAULT,
+                                  100, 100, NULL, NULL, GetModuleHandleW(NULL), w);
+    free(caption);
+    int rc = handle ? size_win32(w, w->width, w->height) : AG_UNAVAILABLE;
+    if (rc == 0 && fullscreen) rc = fullscreen_win32(w, true);
+    if (rc == 0) {
+        if (w->visible) ShowWindow(handle, SW_SHOW);
+        w->focused = GetFocus() == handle;
+        RECT rect;
+        if (GetClientRect(handle, &rect)) {
+            w->width = rect.right / w->scale;
+            w->height = rect.bottom / w->scale;
+        }
+        win->ready = true;
+    } else {
+        if (handle) DestroyWindow(handle);
+        free(win);
+    }
+    if (old) SetThreadDpiAwarenessContext(old);
+    return rc;
+}
+
+static int close_win32(struct ag_window *w)
+{
+    struct win_window *win = state(w);
+    win->ready = false;
+    if (!DestroyWindow(win->handle)) {
+        win->ready = true;
+        return AG_IO;
+    }
+    free(win);
+    return 0;
+}
+
+static int title_win32(struct ag_window *w, const char *title)
+{
+    wchar_t *caption = wide(title);
+    if (!caption) return AG_INVALID;
+    bool ok = SetWindowTextW(state(w)->handle, caption) != 0;
+    free(caption);
+    return ok ? 0 : AG_IO;
+}
+
+static int position_win32(struct ag_window *w, float x, float y)
+{
+    HWND handle = state(w)->handle;
+    DPI_AWARENESS_CONTEXT old = SetThreadDpiAwarenessContext(GetWindowDpiAwarenessContext(handle));
+    RECT rect = outer_rect(w, w->fullscreen ? WS_POPUP : state(w)->style, w->width, w->height);
+    bool moved = SetWindowPos(handle, NULL, (int)(x * w->scale) + rect.left, (int)(y * w->scale) + rect.top,
+                              0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) != 0;
+    if (old) SetThreadDpiAwarenessContext(old);
+    return moved ? 0 : AG_IO;
+}
+
+static int minimize_win32(struct ag_window *w, bool enabled)
+{
+    if (!w->visible) return AG_UNSUPPORTED;
+    ShowWindow(state(w)->handle, enabled ? SW_MINIMIZE : SW_RESTORE);
+    return 0;
+}
+
+static int show_win32(struct ag_window *w, bool visible)
+{
+    w->visible = visible;
+    ShowWindow(state(w)->handle, visible ? SW_SHOW : SW_HIDE);
+    if (visible) ag_emit(w, AG_REDRAW, 0, 0);
+    return 0;
+}
+
+static int pump_win32(int64_t timeout)
+{
+    ULONGLONG start = GetTickCount64();
+    for (;;) {
+        MSG msg;
+        while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
+            if (msg.message == WM_QUIT) return AG_UNAVAILABLE;
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+            if (ag_events_pending()) return 0;
+        }
+        if (timeout == 0) return 0;
+        DWORD wait = INFINITE;
+        if (timeout > 0) {
+            ULONGLONG elapsed = GetTickCount64() - start;
+            if (elapsed >= (ULONGLONG)timeout) return 0;
+            ULONGLONG left = (ULONGLONG)timeout - elapsed;
+            wait = left >= INFINITE ? INFINITE - 1 : (DWORD)left;
+        }
+        DWORD rc = MsgWaitForMultipleObjectsEx(0, NULL, wait, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        if (rc == WAIT_FAILED) return AG_IO;
+    }
+}
+
+static int present_win32(struct ag_window *w)
+{
+    return InvalidateRect(state(w)->handle, NULL, FALSE) ? 0 : AG_IO;
+}
+
+const struct ag_backend ag_win32 = {
+    connect_win32, open_win32, close_win32, title_win32, size_win32, position_win32,
+    fullscreen_win32, minimize_win32, show_win32, pump_win32, present_win32
+};

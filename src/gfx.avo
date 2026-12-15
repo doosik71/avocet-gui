@@ -2,8 +2,10 @@ use color
 use error
 use geom
 use image
+use native_status
 use text
 use window
+use c "avogui.h" as native
 
 /// An ordered collection of drawing commands in logical pixels.
 pub struct Scene {
@@ -87,13 +89,19 @@ pub enum DrawCommand {
 }
 
 /// Creates an empty drawing scene.
-pub extern fn scene() -> Scene
+pub fn scene() -> Scene {
+    return Scene { commands: [] }
+}
 
 /// Adds a drawing command to the scene.
-pub extern fn push(scene: mut Scene, command: DrawCommand)
+pub fn push(scene: mut Scene, command: DrawCommand) {
+    scene.commands.push(command)
+}
 
 /// Fills a rectangle with the specified paint.
-pub extern fn fill_rect(scene: mut Scene, rect: geom.Rect, paint: Paint)
+pub fn fill_rect(scene: mut Scene, rect: geom.Rect, paint: Paint) {
+    push(scene, DrawCommand.FillRect { rect: rect, paint: paint })
+}
 
 /// Fills a rectangle with corners rounded by a radius in logical pixels.
 pub extern fn fill_rounded_rect(scene: mut Scene, rect: geom.Rect, radius: f32, paint: Paint)
@@ -132,4 +140,30 @@ pub extern fn push_layer(scene: mut Scene, opacity: f32)
 pub extern fn pop_layer(scene: mut Scene)
 
 /// Submits a scene to an open window. Closed windows or renderer errors are reported.
-pub extern fn present(id: window.WindowId, scene: Scene) -> Result<(), error.GuiError>
+pub fn present(id: window.WindowId, scene: Scene) -> Result<(), error.GuiError> {
+    for command in scene.commands {
+        match command {
+            DrawCommand.FillRect { rect: _, paint: Paint.Solid(_) } => {}
+            _ => {
+                return Err(native_status.failure(native.AG_UNSUPPORTED, "present draw command"))
+            }
+        }
+    }
+    native_status.checked(ffi {
+        native.ag_begin_frame(id.value)
+    }, "begin frame")?
+    for command in scene.commands {
+        match command {
+            DrawCommand.FillRect { rect: rect, paint: Paint.Solid(fill) } => {
+                let rc = ffi {
+                    native.ag_fill_rect(id.value, rect.x, rect.y, rect.w, rect.h, fill.r, fill.g, fill.b, fill.a)
+                }
+                native_status.checked(rc, "fill rectangle")?
+            }
+            _ => {}
+        }
+    }
+    return native_status.checked(ffi {
+        native.ag_end_frame(id.value)
+    }, "present frame")
+}

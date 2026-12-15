@@ -11,3 +11,7 @@ set_target_properties(avocet_gui_feature_link avocet_gui_feature_ffi PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "$<1:${CMAKE_BINARY_DIR}/lib>"
 )
 set_target_properties(avocet_gui_feature_ffi PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
+if(WIN32)
+    # Avocet's Windows JIT looks for <name>.dll, including with MinGW builds.
+    set_target_properties(avocet_gui_feature_ffi PROPERTIES PREFIX "")
+endif()

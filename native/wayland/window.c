@@ -1,0 +1,930 @@
+#include "backend.h"
+#include "fractional-scale-client-protocol.h"
+#include "viewporter-client-protocol.h"
+#include "xdg-decoration-client-protocol.h"
+#include "xdg-shell-client-protocol.h"
+#include <wayland-client.h>
+#include <wayland-cursor.h>
+#include <xkbcommon/xkbcommon.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <poll.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+struct wayland_window;
+struct shm_frame {
+    struct shm_frame *next;
+    struct wayland_window *window;
+    struct wl_buffer *buffer;
+};
+
+struct wayland_window {
+    struct ag_window *owner;
+    struct wl_surface *surface;
+    struct xdg_surface *shell_surface;
+    struct xdg_toplevel *toplevel;
+    struct zxdg_toplevel_decoration_v1 *decoration;
+    struct wp_viewport *viewport;
+    struct wp_fractional_scale_v1 *fractional;
+    struct shm_frame *frames;
+    char *title;
+    bool configured, fullscreen_active, maximized, pending_frame;
+    int pending_width, pending_height, frame_count;
+    float preferred_width, preferred_height;
+    unsigned fractional_scale;
+};
+
+struct output {
+    struct output *next;
+    struct wl_output *object;
+    uint32_t name;
+    int scale;
+};
+
+struct surface_output {
+    struct surface_output *next;
+    struct wayland_window *window;
+    struct output *output;
+};
+
+static struct wl_display *display;
+static struct wl_registry *registry;
+static struct wl_compositor *compositor;
+static struct wl_shm *shm;
+static struct xdg_wm_base *shell;
+static struct zxdg_decoration_manager_v1 *decoration_manager;
+static struct wp_fractional_scale_manager_v1 *scale_manager;
+static struct wp_viewporter *viewporter;
+static struct wl_seat *seat;
+static uint32_t seat_name;
+static struct wl_pointer *pointer;
+static struct wl_cursor_theme *cursor_theme;
+static struct wl_surface *cursor_surface;
+static struct wl_keyboard *keyboard;
+static struct xkb_context *xkb;
+static struct xkb_state *key_state;
+static struct wayland_window *mouse_window, *key_window;
+static struct output *outputs;
+static struct surface_output *memberships;
+static float mouse_x, mouse_y, scroll[2];
+static int steps[2], value120[2];
+static int repeat_rate, repeat_delay;
+static uint32_t repeat_key;
+static int64_t repeat_at;
+static int asynchronous_error;
+
+static int present_wayland(struct ag_window *w);
+static struct wayland_window *state(struct ag_window *w) { return w->platform; }
+
+static void release_frame(struct shm_frame *frame)
+{
+    struct wayland_window *win = frame->window;
+    struct shm_frame **link = &win->frames;
+    while (*link != frame) link = &(*link)->next;
+    *link = frame->next;
+    wl_buffer_destroy(frame->buffer);
+    free(frame);
+    --win->frame_count;
+}
+
+static void buffer_release(void *data, struct wl_buffer *buffer)
+{
+    (void)buffer;
+    struct shm_frame *frame = data;
+    struct wayland_window *win = frame->window;
+    release_frame(frame);
+    if (win->pending_frame) {
+        int rc = present_wayland(win->owner);
+        if (rc < 0) asynchronous_error = rc;
+    }
+}
+
+static const struct wl_buffer_listener buffer_listener = { .release = buffer_release };
+
+static int shm_file(size_t bytes)
+{
+    const char *runtime = getenv("XDG_RUNTIME_DIR");
+    if (!runtime || !*runtime) runtime = "/tmp";
+    char path[4096];
+    int count = snprintf(path, sizeof path, "%s/avogui-shm-XXXXXX", runtime);
+    if (count < 0 || (size_t)count >= sizeof path) return -1;
+    int fd = mkstemp(path);
+    if (fd < 0) return -1;
+    unlink(path);
+    if (fcntl(fd, F_SETFD, FD_CLOEXEC) < 0 || posix_fallocate(fd, 0, (off_t)bytes) != 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+static int present_wayland(struct ag_window *w)
+{
+    struct wayland_window *win = state(w);
+    if (!win->configured || win->frame_count >= 3) {
+        win->pending_frame = true;
+        return 0;
+    }
+    int width = w->pixel_width, height = w->pixel_height;
+    win->pending_frame = false;
+    if (width != ag_pixels(w->width, w->scale) || height != ag_pixels(w->height, w->scale)) return 0;
+    size_t bytes = (size_t)width * height * 4;
+    if (bytes == 0 || bytes > INT32_MAX) return AG_RENDER;
+    struct shm_frame *frame = calloc(1, sizeof *frame);
+    if (!frame) return AG_RENDER;
+    int fd = shm_file(bytes);
+    if (fd < 0) {
+        free(frame);
+        return AG_RENDER;
+    }
+    void *range = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    struct wl_shm_pool *pool = NULL;
+    if (range != MAP_FAILED) {
+        memcpy(range, w->pixels, bytes);
+        munmap(range, bytes);
+        pool = wl_shm_create_pool(shm, fd, (int32_t)bytes);
+    }
+    close(fd);
+    if (pool) {
+        frame->buffer = wl_shm_pool_create_buffer(pool, 0, width, height, width * 4, WL_SHM_FORMAT_XRGB8888);
+        wl_shm_pool_destroy(pool);
+    }
+    if (!frame->buffer) {
+        free(frame);
+        return AG_RENDER;
+    }
+    frame->next = win->frames;
+    frame->window = win;
+    win->frames = frame;
+    ++win->frame_count;
+    wl_buffer_add_listener(frame->buffer, &buffer_listener, frame);
+
+    int logical_width = ag_pixels(w->width, 1), logical_height = ag_pixels(w->height, 1);
+    xdg_surface_set_window_geometry(win->shell_surface, 0, 0, logical_width, logical_height);
+    if (win->viewport) wp_viewport_set_destination(win->viewport, logical_width, logical_height);
+    else wl_surface_set_buffer_scale(win->surface, (int)w->scale);
+    wl_surface_attach(win->surface, frame->buffer, 0, 0);
+    wl_surface_damage_buffer(win->surface, 0, 0, width, height);
+    wl_surface_commit(win->surface);
+    return wl_display_flush(display) < 0 && errno != EAGAIN ? AG_IO : 0;
+}
+
+static void update_scale(struct wayland_window *win)
+{
+    if (win->fractional_scale) {
+        ag_scale(win->owner, win->fractional_scale / 120.0f);
+        return;
+    }
+    int scale = 1;
+    for (struct surface_output *m = memberships; m; m = m->next) {
+        if (m->window == win && m->output->scale > scale) scale = m->output->scale;
+    }
+    ag_scale(win->owner, (float)scale);
+}
+
+static void surface_enter(void *data, struct wl_surface *surface, struct wl_output *object)
+{
+    (void)surface;
+    struct output *output = outputs;
+    while (output && output->object != object) output = output->next;
+    if (!output) return;
+    for (struct surface_output *m = memberships; m; m = m->next) {
+        if (m->window == data && m->output == output) return;
+    }
+    struct surface_output *member = malloc(sizeof *member);
+    if (!member) return;
+    *member = (struct surface_output){ memberships, data, output };
+    memberships = member;
+    update_scale(data);
+}
+
+static void surface_leave(void *data, struct wl_surface *surface, struct wl_output *object)
+{
+    (void)surface;
+    struct surface_output **link = &memberships;
+    while (*link) {
+        struct surface_output *member = *link;
+        if (member->window == data && member->output->object == object) {
+            *link = member->next;
+            free(member);
+            break;
+        }
+        link = &member->next;
+    }
+    update_scale(data);
+}
+
+static const struct wl_surface_listener surface_listener = { .enter = surface_enter, .leave = surface_leave };
+
+static void fractional_scale(void *data, struct wp_fractional_scale_v1 *object, uint32_t scale)
+{
+    (void)object;
+    struct wayland_window *win = data;
+    win->fractional_scale = scale;
+    update_scale(win);
+}
+
+static const struct wp_fractional_scale_v1_listener fractional_listener = { .preferred_scale = fractional_scale };
+
+static void decoration_configure(void *data, struct zxdg_toplevel_decoration_v1 *object, uint32_t mode)
+{
+    (void)data; (void)object; (void)mode;
+}
+
+static const struct zxdg_toplevel_decoration_v1_listener decoration_listener = { .configure = decoration_configure };
+
+static void configure_surface(void *data, struct xdg_surface *surface, uint32_t serial)
+{
+    struct wayland_window *win = data;
+    struct ag_window *w = win->owner;
+    xdg_surface_ack_configure(surface, serial);
+    float width = win->pending_width > 0 ? (float)win->pending_width : win->preferred_width;
+    float height = win->pending_height > 0 ? (float)win->pending_height : win->preferred_height;
+    bool first = !win->configured;
+    win->configured = true;
+    ag_resize(w, width, height);
+    if (first) ag_emit(w, AG_REDRAW, 0, 0);
+    if (win->pending_frame) {
+        int rc = present_wayland(w);
+        if (rc < 0) asynchronous_error = rc;
+    }
+}
+
+static const struct xdg_surface_listener xdg_surface_listener = { .configure = configure_surface };
+
+static void configure_toplevel(void *data, struct xdg_toplevel *toplevel, int32_t width, int32_t height, struct wl_array *states)
+{
+    (void)toplevel;
+    struct wayland_window *win = data;
+    win->pending_width = width;
+    win->pending_height = height;
+    win->fullscreen_active = false;
+    win->maximized = false;
+    uint32_t *flag;
+    wl_array_for_each(flag, states) {
+        if (*flag == XDG_TOPLEVEL_STATE_FULLSCREEN) win->fullscreen_active = true;
+        if (*flag == XDG_TOPLEVEL_STATE_MAXIMIZED) win->maximized = true;
+    }
+    if (!win->owner->fullscreen && !win->fullscreen_active && !win->maximized) {
+        if (width > 0) win->preferred_width = (float)width;
+        if (height > 0) win->preferred_height = (float)height;
+    }
+}
+
+static void close_toplevel(void *data, struct xdg_toplevel *toplevel)
+{
+    (void)toplevel;
+    struct wayland_window *win = data;
+    ag_emit(win->owner, AG_CLOSE_REQUESTED, 0, 0);
+}
+
+static const struct xdg_toplevel_listener toplevel_listener = { .configure = configure_toplevel, .close = close_toplevel };
+
+static void size_hints(struct wayland_window *win)
+{
+    struct ag_window *w = win->owner;
+    if (!w->resizable) {
+        int width = ag_pixels(win->preferred_width, 1), height = ag_pixels(win->preferred_height, 1);
+        xdg_toplevel_set_min_size(win->toplevel, width, height);
+        xdg_toplevel_set_max_size(win->toplevel, width, height);
+        return;
+    }
+    xdg_toplevel_set_min_size(win->toplevel, w->min_width ? ag_pixels(w->min_width, 1) : 0,
+                               w->min_height ? ag_pixels(w->min_height, 1) : 0);
+    xdg_toplevel_set_max_size(win->toplevel, w->max_width ? ag_pixels(w->max_width, 1) : 0,
+                               w->max_height ? ag_pixels(w->max_height, 1) : 0);
+}
+
+static void clear_scroll(void)
+{
+    scroll[0] = scroll[1] = 0;
+    steps[0] = steps[1] = 0;
+    value120[0] = value120[1] = 0;
+}
+
+static void unmap(struct wayland_window *win)
+{
+    if (mouse_window == win) {
+        mouse_window = NULL;
+        clear_scroll();
+    }
+    if (key_window == win) {
+        key_window = NULL;
+        repeat_at = 0;
+    }
+    struct surface_output **link = &memberships;
+    while (*link) {
+        struct surface_output *member = *link;
+        if (member->window == win) {
+            *link = member->next;
+            free(member);
+        } else {
+            link = &member->next;
+        }
+    }
+    while (win->frames) release_frame(win->frames);
+    if (win->decoration) zxdg_toplevel_decoration_v1_destroy(win->decoration);
+    if (win->fractional) wp_fractional_scale_v1_destroy(win->fractional);
+    if (win->viewport) wp_viewport_destroy(win->viewport);
+    if (win->toplevel) xdg_toplevel_destroy(win->toplevel);
+    if (win->shell_surface) xdg_surface_destroy(win->shell_surface);
+    if (win->surface) wl_surface_destroy(win->surface);
+    win->surface = NULL;
+    win->shell_surface = NULL;
+    win->toplevel = NULL;
+    win->decoration = NULL;
+    win->fractional = NULL;
+    win->viewport = NULL;
+    win->pending_width = win->pending_height = 0;
+    win->fractional_scale = 0;
+    win->configured = win->fullscreen_active = win->maximized = win->pending_frame = false;
+}
+
+static int map_window(struct wayland_window *win)
+{
+    win->surface = wl_compositor_create_surface(compositor);
+    if (!win->surface) goto failed;
+    wl_surface_add_listener(win->surface, &surface_listener, win);
+    win->shell_surface = xdg_wm_base_get_xdg_surface(shell, win->surface);
+    if (!win->shell_surface) goto failed;
+    xdg_surface_add_listener(win->shell_surface, &xdg_surface_listener, win);
+    win->toplevel = xdg_surface_get_toplevel(win->shell_surface);
+    if (!win->toplevel) goto failed;
+    xdg_toplevel_add_listener(win->toplevel, &toplevel_listener, win);
+    xdg_toplevel_set_title(win->toplevel, win->title);
+    xdg_toplevel_set_app_id(win->toplevel, "avocet-gui");
+    size_hints(win);
+    if (win->owner->fullscreen) xdg_toplevel_set_fullscreen(win->toplevel, NULL);
+    if (decoration_manager) {
+        win->decoration = zxdg_decoration_manager_v1_get_toplevel_decoration(decoration_manager, win->toplevel);
+        if (!win->decoration) goto failed;
+        zxdg_toplevel_decoration_v1_add_listener(win->decoration, &decoration_listener, win);
+        zxdg_toplevel_decoration_v1_set_mode(win->decoration, win->owner->decorations ?
+            ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE : ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE);
+    }
+    if (scale_manager && viewporter) {
+        win->viewport = wp_viewporter_get_viewport(viewporter, win->surface);
+        win->fractional = wp_fractional_scale_manager_v1_get_fractional_scale(scale_manager, win->surface);
+        if (!win->viewport || !win->fractional) goto failed;
+        wp_fractional_scale_v1_add_listener(win->fractional, &fractional_listener, win);
+    }
+    wl_surface_commit(win->surface);
+    if (wl_display_flush(display) < 0 && errno != EAGAIN) goto failed;
+    return 0;
+
+failed:
+    unmap(win);
+    return AG_UNAVAILABLE;
+}
+
+static int open_wayland(struct ag_window *w, const char *title)
+{
+    struct wayland_window *win = calloc(1, sizeof *win);
+    if (!win) return AG_UNAVAILABLE;
+    win->title = strdup(title);
+    if (!win->title) {
+        free(win);
+        return AG_UNAVAILABLE;
+    }
+    w->platform = win;
+    win->owner = w;
+    w->width = win->preferred_width = (float)ag_pixels(w->width, 1);
+    w->height = win->preferred_height = (float)ag_pixels(w->height, 1);
+    int rc = w->visible ? map_window(win) : 0;
+    if (rc < 0) {
+        free(win->title);
+        free(win);
+    }
+    return rc;
+}
+
+static int close_wayland(struct ag_window *w)
+{
+    struct wayland_window *win = state(w);
+    unmap(win);
+    wl_display_flush(display);
+    free(win->title);
+    free(win);
+    return 0;
+}
+
+static int title_wayland(struct ag_window *w, const char *title)
+{
+    struct wayland_window *win = state(w);
+    char *name = strdup(title);
+    if (!name) return AG_UNAVAILABLE;
+    free(win->title);
+    win->title = name;
+    if (win->toplevel) xdg_toplevel_set_title(win->toplevel, title);
+    return 0;
+}
+
+static int size_wayland(struct ag_window *w, float width, float height)
+{
+    struct wayland_window *win = state(w);
+    if (w->fullscreen || win->fullscreen_active || win->maximized) return AG_UNSUPPORTED;
+    win->preferred_width = (float)ag_pixels(width, 1);
+    win->preferred_height = (float)ag_pixels(height, 1);
+    win->pending_width = win->pending_height = 0;
+    if (win->toplevel) {
+        size_hints(win);
+        wl_surface_commit(win->surface);
+    }
+    ag_resize(w, win->preferred_width, win->preferred_height);
+    return 0;
+}
+
+static int position_wayland(struct ag_window *w, float x, float y)
+{
+    (void)w; (void)x; (void)y;
+    return AG_UNSUPPORTED;
+}
+
+static int fullscreen_wayland(struct ag_window *w, bool enabled)
+{
+    struct wayland_window *win = state(w);
+    w->fullscreen = enabled;
+    if (win->toplevel) {
+        if (enabled) xdg_toplevel_set_fullscreen(win->toplevel, NULL);
+        else xdg_toplevel_unset_fullscreen(win->toplevel);
+    }
+    return 0;
+}
+
+static int minimize_wayland(struct ag_window *w, bool enabled)
+{
+    struct wayland_window *win = state(w);
+    if (!enabled || !win->toplevel) return AG_UNSUPPORTED;
+    xdg_toplevel_set_minimized(win->toplevel);
+    return 0;
+}
+
+static int show_wayland(struct ag_window *w, bool visible)
+{
+    struct wayland_window *win = state(w);
+    if (w->visible == visible) return 0;
+    if (visible) {
+        int rc = map_window(win);
+        if (rc < 0) return rc;
+        w->visible = true;
+        if (w->pixels) win->pending_frame = true;
+        ag_emit(w, AG_REDRAW, 0, 0);
+    } else {
+        unmap(win);
+        w->visible = false;
+        ag_focus(w, false);
+        ag_scale(w, 1);
+        wl_display_flush(display);
+    }
+    return 0;
+}
+
+static void ping(void *data, struct xdg_wm_base *base, uint32_t serial)
+{
+    (void)data;
+    xdg_wm_base_pong(base, serial);
+}
+
+static const struct xdg_wm_base_listener shell_listener = { .ping = ping };
+
+static int modifiers(void)
+{
+    if (!key_state) return 0;
+    return (xkb_state_mod_name_is_active(key_state, XKB_MOD_NAME_SHIFT, XKB_STATE_MODS_EFFECTIVE) > 0 ? AG_SHIFT : 0) |
+           (xkb_state_mod_name_is_active(key_state, XKB_MOD_NAME_CTRL, XKB_STATE_MODS_EFFECTIVE) > 0 ? AG_CONTROL : 0) |
+           (xkb_state_mod_name_is_active(key_state, XKB_MOD_NAME_ALT, XKB_STATE_MODS_EFFECTIVE) > 0 ? AG_ALT : 0) |
+           (xkb_state_mod_name_is_active(key_state, XKB_MOD_NAME_LOGO, XKB_STATE_MODS_EFFECTIVE) > 0 ? AG_SUPER : 0);
+}
+
+static void emit_pointer(int action, int button)
+{
+    if (mouse_window) ag_input(mouse_window->owner, AG_POINTER, action, button, modifiers(), 0, mouse_x, mouse_y, 0, 0);
+}
+
+static void show_cursor(struct wl_pointer *object, uint32_t serial)
+{
+    if (!cursor_theme) cursor_theme = wl_cursor_theme_load(NULL, 24, shm);
+    if (!cursor_theme) return;
+    struct wl_cursor *cursor = wl_cursor_theme_get_cursor(cursor_theme, "left_ptr");
+    if (!cursor || !cursor->image_count) return;
+    struct wl_cursor_image *image = cursor->images[0];
+    struct wl_buffer *buffer = wl_cursor_image_get_buffer(image);
+    if (!cursor_surface) cursor_surface = wl_compositor_create_surface(compositor);
+    if (!buffer || !cursor_surface) return;
+    wl_pointer_set_cursor(object, serial, cursor_surface, image->hotspot_x, image->hotspot_y);
+    wl_surface_attach(cursor_surface, buffer, 0, 0);
+    wl_surface_damage_buffer(cursor_surface, 0, 0, image->width, image->height);
+    wl_surface_commit(cursor_surface);
+}
+
+static void pointer_enter(void *data, struct wl_pointer *object, uint32_t serial, struct wl_surface *surface,
+                          wl_fixed_t x, wl_fixed_t y)
+{
+    (void)data;
+    mouse_window = surface ? wl_surface_get_user_data(surface) : NULL;
+    mouse_x = (float)wl_fixed_to_double(x);
+    mouse_y = (float)wl_fixed_to_double(y);
+    emit_pointer(AG_POINTER_ENTER, 0);
+    if (mouse_window) show_cursor(object, serial);
+}
+
+static void pointer_leave(void *data, struct wl_pointer *object, uint32_t serial, struct wl_surface *surface)
+{
+    (void)data; (void)object; (void)serial;
+    if (mouse_window && mouse_window->surface == surface) {
+        emit_pointer(AG_POINTER_LEAVE, 0);
+        mouse_window = NULL;
+        clear_scroll();
+    }
+}
+
+static void pointer_motion(void *data, struct wl_pointer *object, uint32_t time, wl_fixed_t x, wl_fixed_t y)
+{
+    (void)data; (void)object; (void)time;
+    mouse_x = (float)wl_fixed_to_double(x);
+    mouse_y = (float)wl_fixed_to_double(y);
+    emit_pointer(AG_POINTER_MOVE, 0);
+}
+
+static void pointer_button(void *data, struct wl_pointer *object, uint32_t serial, uint32_t time, uint32_t button,
+                           uint32_t pressed)
+{
+    (void)data; (void)object; (void)serial; (void)time;
+    int code;
+    switch (button) {
+    case 0x110: code = AG_PRIMARY; break;   /* Linux BTN_LEFT */
+    case 0x111: code = AG_SECONDARY; break;
+    case 0x112: code = AG_MIDDLE; break;
+    case 0x113: case 0x116: code = AG_BACK; break;
+    case 0x114: case 0x115: code = AG_FORWARD; break;
+    default: code = (int)button; break;
+    }
+    emit_pointer(pressed ? AG_POINTER_DOWN : AG_POINTER_UP, code);
+}
+
+static void pointer_frame(void *data, struct wl_pointer *object)
+{
+    (void)data; (void)object;
+    float delta[2];
+    for (int axis = 0; axis < 2; ++axis) {
+        delta[axis] = value120[axis] ? value120[axis] * (40.0f / 120.0f) :
+                      steps[axis] ? steps[axis] * 40.0f : scroll[axis];
+    }
+    if (mouse_window && (delta[0] || delta[1]))
+        ag_input(mouse_window->owner, AG_SCROLL, 0, 0, modifiers(), 0, mouse_x, mouse_y, delta[1], delta[0]);
+    clear_scroll();
+}
+
+static void pointer_axis(void *data, struct wl_pointer *object, uint32_t time, uint32_t axis, wl_fixed_t value)
+{
+    (void)data; (void)time;
+    if (axis < 2) scroll[axis] += (float)wl_fixed_to_double(value);
+    if (wl_pointer_get_version(object) < WL_POINTER_FRAME_SINCE_VERSION) pointer_frame(NULL, object);
+}
+
+static void pointer_axis_source(void *data, struct wl_pointer *object, uint32_t source)
+{
+    (void)data; (void)object; (void)source;
+}
+
+static void pointer_axis_stop(void *data, struct wl_pointer *object, uint32_t time, uint32_t axis)
+{
+    (void)data; (void)object; (void)time; (void)axis;
+}
+
+static void pointer_axis_discrete(void *data, struct wl_pointer *object, uint32_t axis, int32_t discrete)
+{
+    (void)data; (void)object;
+    if (axis < 2) steps[axis] += discrete;
+}
+
+#ifdef WL_POINTER_AXIS_VALUE120_SINCE_VERSION
+static void pointer_axis_120(void *data, struct wl_pointer *object, uint32_t axis, int32_t value)
+{
+    (void)data; (void)object;
+    if (axis < 2) value120[axis] += value;
+}
+#endif
+
+static const struct wl_pointer_listener pointer_listener = {
+    .enter = pointer_enter, .leave = pointer_leave, .motion = pointer_motion, .button = pointer_button,
+    .axis = pointer_axis, .frame = pointer_frame, .axis_source = pointer_axis_source, .axis_stop = pointer_axis_stop,
+    .axis_discrete = pointer_axis_discrete,
+#ifdef WL_POINTER_AXIS_VALUE120_SINCE_VERSION
+    .axis_value120 = pointer_axis_120,
+#endif
+};
+
+static void keyboard_keymap(void *data, struct wl_keyboard *object, uint32_t format, int32_t fd, uint32_t size)
+{
+    (void)data; (void)object;
+    struct xkb_keymap *keymap = NULL;
+    if (format == WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 && size) {
+        char *map = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0);
+        if (map != MAP_FAILED) {
+            if (map[size - 1] == 0) keymap = xkb_keymap_new_from_string(xkb, map, XKB_KEYMAP_FORMAT_TEXT_V1, 0);
+            munmap(map, size);
+        }
+    }
+    close(fd);
+    if (!keymap) return;
+    struct xkb_state *new_state = xkb_state_new(keymap);
+    xkb_keymap_unref(keymap);
+    if (!new_state) return;
+    xkb_state_unref(key_state);
+    key_state = new_state;
+}
+
+static void keyboard_enter(void *data, struct wl_keyboard *object, uint32_t serial, struct wl_surface *surface,
+                           struct wl_array *keys)
+{
+    (void)data; (void)object; (void)serial; (void)keys;
+    key_window = surface ? wl_surface_get_user_data(surface) : NULL;
+    if (key_window) ag_focus(key_window->owner, true);
+}
+
+static void keyboard_leave(void *data, struct wl_keyboard *object, uint32_t serial, struct wl_surface *surface)
+{
+    (void)data; (void)object; (void)serial;
+    if (key_window && key_window->surface == surface) {
+        ag_focus(key_window->owner, false);
+        key_window = NULL;
+        repeat_at = 0;
+    }
+}
+
+static void emit_key(uint32_t key, int action)
+{
+    if (!key_window) return;
+    const xkb_keysym_t *symbols = NULL;
+    if (key_state) {
+        struct xkb_keymap *map = xkb_state_get_keymap(key_state);
+        xkb_keymap_key_get_syms_by_level(map, key + 8, xkb_state_key_get_layout(key_state, key + 8), 0, &symbols);
+    }
+    int code = symbols ? ag_linux_keysym(*symbols) : 0;
+    int modifier = code == AG_KEY_SHIFT ? AG_SHIFT : code == AG_KEY_CONTROL ? AG_CONTROL :
+                   code == AG_KEY_ALT ? AG_ALT : code == AG_KEY_SUPER ? AG_SUPER : 0;
+    int mods = modifiers();
+    ag_input(key_window->owner, AG_KEY, action, code, action == AG_KEY_UP ? mods & ~modifier : mods | modifier,
+             (int)key, 0, 0, 0, 0);
+}
+
+static void keyboard_key(void *data, struct wl_keyboard *object, uint32_t serial, uint32_t time, uint32_t key,
+                         uint32_t pressed)
+{
+    (void)data; (void)object; (void)serial; (void)time;
+    emit_key(key, pressed ? AG_KEY_DOWN : AG_KEY_UP);
+    if (pressed && key_state && repeat_rate > 0 && xkb_keymap_key_repeats(xkb_state_get_keymap(key_state), key + 8)) {
+        repeat_key = key;
+        repeat_at = ag_linux_ms() + repeat_delay;
+    } else if (!pressed && repeat_key == key) {
+        repeat_at = 0;
+    }
+}
+
+static void keyboard_modifiers(void *data, struct wl_keyboard *object, uint32_t serial, uint32_t depressed,
+                               uint32_t latched, uint32_t locked, uint32_t group)
+{
+    (void)data; (void)object; (void)serial;
+    if (key_state) xkb_state_update_mask(key_state, depressed, latched, locked, 0, 0, group);
+}
+
+static void keyboard_repeat(void *data, struct wl_keyboard *object, int32_t rate, int32_t delay)
+{
+    (void)data; (void)object;
+    repeat_rate = rate;
+    repeat_delay = delay < 0 ? 0 : delay;
+    if (rate <= 0) repeat_at = 0;
+}
+
+static const struct wl_keyboard_listener keyboard_listener = {
+    .keymap = keyboard_keymap, .enter = keyboard_enter, .leave = keyboard_leave, .key = keyboard_key,
+    .modifiers = keyboard_modifiers, .repeat_info = keyboard_repeat
+};
+
+static void seat_caps(void *data, struct wl_seat *object, uint32_t caps)
+{
+    (void)data;
+    if ((caps & WL_SEAT_CAPABILITY_POINTER) && !pointer) {
+        pointer = wl_seat_get_pointer(object);
+        if (pointer) wl_pointer_add_listener(pointer, &pointer_listener, NULL);
+    } else if (!(caps & WL_SEAT_CAPABILITY_POINTER) && pointer) {
+        emit_pointer(AG_POINTER_CANCEL, 0);
+        mouse_window = NULL;
+        clear_scroll();
+        if (wl_pointer_get_version(pointer) >= WL_POINTER_RELEASE_SINCE_VERSION) wl_pointer_release(pointer);
+        else wl_pointer_destroy(pointer);
+        pointer = NULL;
+    }
+    if ((caps & WL_SEAT_CAPABILITY_KEYBOARD) && !keyboard) {
+        keyboard = wl_seat_get_keyboard(object);
+        if (keyboard) wl_keyboard_add_listener(keyboard, &keyboard_listener, NULL);
+    } else if (!(caps & WL_SEAT_CAPABILITY_KEYBOARD) && keyboard) {
+        if (key_window) ag_focus(key_window->owner, false);
+        key_window = NULL;
+        repeat_at = 0;
+        xkb_state_unref(key_state);
+        key_state = NULL;
+        if (wl_keyboard_get_version(keyboard) >= WL_KEYBOARD_RELEASE_SINCE_VERSION) wl_keyboard_release(keyboard);
+        else wl_keyboard_destroy(keyboard);
+        keyboard = NULL;
+    }
+}
+
+static void seat_label(void *data, struct wl_seat *object, const char *name)
+{
+    (void)data; (void)object; (void)name;
+}
+
+static const struct wl_seat_listener seat_listener = { .capabilities = seat_caps, .name = seat_label };
+
+static void output_geometry(void *data, struct wl_output *object, int32_t x, int32_t y, int32_t width, int32_t height,
+                            int32_t subpixel, const char *make, const char *model, int32_t transform)
+{
+    (void)data; (void)object; (void)x; (void)y; (void)width; (void)height;
+    (void)subpixel; (void)make; (void)model; (void)transform;
+}
+
+static void output_mode(void *data, struct wl_output *object, uint32_t flags, int32_t width, int32_t height,
+                        int32_t refresh)
+{
+    (void)data; (void)object; (void)flags; (void)width; (void)height; (void)refresh;
+}
+
+static void output_done(void *data, struct wl_output *object)
+{
+    (void)data; (void)object;
+}
+
+static void output_scale(void *data, struct wl_output *object, int32_t scale)
+{
+    (void)object;
+    struct output *output = data;
+    output->scale = scale > 0 ? scale : 1;
+    for (struct surface_output *member = memberships; member; member = member->next) {
+        if (member->output == output) update_scale(member->window);
+    }
+}
+
+static const struct wl_output_listener output_listener = {
+    .geometry = output_geometry, .mode = output_mode, .done = output_done, .scale = output_scale
+};
+
+static void global(void *data, struct wl_registry *reg, uint32_t name, const char *iface, uint32_t version)
+{
+    (void)data;
+    if (strcmp(iface, "wl_compositor") == 0 && !compositor && version >= 4)
+        compositor = wl_registry_bind(reg, name, &wl_compositor_interface, 4);
+    else if (strcmp(iface, "wl_shm") == 0 && !shm)
+        shm = wl_registry_bind(reg, name, &wl_shm_interface, 1);
+    else if (strcmp(iface, "xdg_wm_base") == 0 && !shell) {
+        shell = wl_registry_bind(reg, name, &xdg_wm_base_interface, 1);
+        if (shell) xdg_wm_base_add_listener(shell, &shell_listener, NULL);
+    } else if (strcmp(iface, "zxdg_decoration_manager_v1") == 0 && !decoration_manager)
+        decoration_manager = wl_registry_bind(reg, name, &zxdg_decoration_manager_v1_interface, 1);
+    else if (strcmp(iface, "wp_fractional_scale_manager_v1") == 0 && !scale_manager)
+        scale_manager = wl_registry_bind(reg, name, &wp_fractional_scale_manager_v1_interface, 1);
+    else if (strcmp(iface, "wp_viewporter") == 0 && !viewporter)
+        viewporter = wl_registry_bind(reg, name, &wp_viewporter_interface, 1);
+    else if (strcmp(iface, "wl_seat") == 0 && !seat) {
+#ifdef WL_POINTER_AXIS_VALUE120_SINCE_VERSION
+        const uint32_t supported = 8;
+#else
+        const uint32_t supported = 7;
+#endif
+        seat = wl_registry_bind(reg, name, &wl_seat_interface, version < supported ? version : supported);
+        seat_name = name;
+        if (seat) wl_seat_add_listener(seat, &seat_listener, NULL);
+    } else if (strcmp(iface, "wl_output") == 0) {
+        struct output *output = calloc(1, sizeof *output);
+        if (!output) return;
+        output->name = name;
+        output->scale = 1;
+        output->object = wl_registry_bind(reg, name, &wl_output_interface, version < 2 ? version : 2);
+        if (!output->object) {
+            free(output);
+            return;
+        }
+        output->next = outputs;
+        outputs = output;
+        wl_output_add_listener(output->object, &output_listener, output);
+    }
+}
+
+static void remove_global(void *data, struct wl_registry *reg, uint32_t name)
+{
+    (void)data; (void)reg;
+    if (seat && name == seat_name) {
+        seat_caps(NULL, seat, 0);
+        if (wl_seat_get_version(seat) >= WL_SEAT_RELEASE_SINCE_VERSION) wl_seat_release(seat);
+        else wl_seat_destroy(seat);
+        seat = NULL;
+    }
+    struct output **link = &outputs;
+    while (*link && (*link)->name != name) link = &(*link)->next;
+    if (!*link) return;
+    struct output *output = *link;
+    *link = output->next;
+    struct surface_output **membership = &memberships;
+    while (*membership) {
+        struct surface_output *member = *membership;
+        if (member->output == output) {
+            *membership = member->next;
+            update_scale(member->window);
+            free(member);
+        } else {
+            membership = &member->next;
+        }
+    }
+    wl_output_destroy(output->object);
+    free(output);
+}
+
+static const struct wl_registry_listener registry_listener = { .global = global, .global_remove = remove_global };
+
+static bool connect_wayland(void)
+{
+    const char *socket = getenv("WAYLAND_DISPLAY");
+    const char *inherited = getenv("WAYLAND_SOCKET");
+    if ((!socket || !*socket) && (!inherited || !*inherited)) return false;
+    display = wl_display_connect(NULL);
+    if (!display) return false;
+    xkb = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+    registry = wl_display_get_registry(display);
+    if (xkb && registry) {
+        wl_registry_add_listener(registry, &registry_listener, NULL);
+        if (wl_display_roundtrip(display) >= 0 && compositor && shm && shell) return true;
+    }
+    if (seat) remove_global(NULL, NULL, seat_name);
+    while (outputs) remove_global(NULL, NULL, outputs->name);
+    if (viewporter) wp_viewporter_destroy(viewporter);
+    if (scale_manager) wp_fractional_scale_manager_v1_destroy(scale_manager);
+    if (decoration_manager) zxdg_decoration_manager_v1_destroy(decoration_manager);
+    if (shell) xdg_wm_base_destroy(shell);
+    if (shm) wl_shm_destroy(shm);
+    if (compositor) wl_compositor_destroy(compositor);
+    if (registry) wl_registry_destroy(registry);
+    wl_display_disconnect(display);
+    xkb_context_unref(xkb);
+    display = NULL;
+    registry = NULL;
+    viewporter = NULL;
+    scale_manager = NULL;
+    decoration_manager = NULL;
+    shell = NULL;
+    shm = NULL;
+    compositor = NULL;
+    xkb = NULL;
+    return false;
+}
+
+static int pump_wayland(int64_t timeout)
+{
+    int64_t start = ag_linux_ms();
+    for (;;) {
+        if (wl_display_dispatch_pending(display) < 0) return AG_IO;
+        if (asynchronous_error) {
+            int rc = asynchronous_error;
+            asynchronous_error = 0;
+            return rc;
+        }
+        if (ag_events_pending()) return 0;
+        int64_t now = ag_linux_ms();
+        if (repeat_at && repeat_rate > 0 && repeat_at <= now) {
+            emit_key(repeat_key, AG_KEY_REPEAT);
+            repeat_at = now + (repeat_rate > 1000 ? 1 : 1000 / repeat_rate);
+            if (ag_events_pending()) return 0;
+        }
+        int64_t remaining = timeout < 0 ? -1 : timeout - (now - start);
+        if (timeout > 0 && remaining <= 0) return 0;
+        if (repeat_at && (remaining < 0 || repeat_at - now < remaining)) remaining = repeat_at - now;
+        if (wl_display_prepare_read(display) != 0) continue;
+        struct pollfd fd = { .fd = wl_display_get_fd(display), .events = POLLIN };
+        if (wl_display_flush(display) < 0) {
+            if (errno != EAGAIN) {
+                wl_display_cancel_read(display);
+                return AG_IO;
+            }
+            fd.events |= POLLOUT;
+        }
+        int rc = poll(&fd, 1, remaining > INT_MAX ? INT_MAX : (int)remaining);
+        if (rc > 0 && (fd.revents & POLLIN)) {
+            if (wl_display_read_events(display) < 0) return AG_IO;
+        } else {
+            wl_display_cancel_read(display);
+        }
+        if (rc < 0 && errno == EINTR) continue;
+        if (rc < 0 || (fd.revents & (POLLERR | POLLHUP | POLLNVAL))) return AG_IO;
+        if (timeout == 0 && !(fd.revents & POLLIN)) return 0;
+    }
+}
+
+const struct ag_backend ag_wayland = {
+    connect_wayland, open_wayland, close_wayland, title_wayland, size_wayland, position_wayland,
+    fullscreen_wayland, minimize_wayland, show_wayland, pump_wayland, present_wayland
+};

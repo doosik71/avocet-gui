@@ -32,6 +32,11 @@ export function targetDirectory(prefix) {
 
 export function publicDeclarations(packagePath, output) {
     checkedAvocet(['doc', packagePath, '-o', output]);
+    // The doc generator also lists module-local public symbols from unexported modules.
+    const manifest = readFileSync(join(packagePath, 'Avocet.toml'), 'utf8');
+    const exports = manifest.match(/^exports\s*=\s*(\[[^\]]*\])/m);
+    if (!exports) throw new Error('Missing exports in the GUI package manifest.');
+    const modules = new Set(['gui', ...JSON.parse(exports[1]).map((module) => `gui.${module}`)]);
     const docs = readFileSync(join(output, 'llms.txt'), 'utf8').replaceAll('\r\n', '\n');
     const sections = docs.split(/^### `([^`\n]+)`\n/gm);
     if (sections.length === 1) {
@@ -40,6 +45,7 @@ export function publicDeclarations(packagePath, output) {
     const declarations = [];
     for (let section = 1; section < sections.length; section += 2) {
         const name = sections[section];
+        if (!modules.has(name.slice(0, name.lastIndexOf('.')))) continue;
         const declaration = sections[section + 1].match(/^\n```avocet\n([\s\S]*?)\n```$(.*)/ms);
         if (!declaration) throw new Error(`Missing avocet doc signature for ${name}`);
         const members = [...declaration[2].split(/^Example:$/m, 1)[0].matchAll(/^- `(pub .*?)`$/gm)];
@@ -53,6 +59,10 @@ export function copyGuiApi(directory) {
     const declarations = publicDeclarations(root, join(directory, 'doc'));
     cpSync(join(root, 'src'), join(library, 'src'), { recursive: true });
     cpSync(join(root, 'Avocet.toml'), join(library, 'Avocet.toml'));
+    const platform = process.platform === 'win32' ? 'windows' : 'linux';
+    cpSync(join(root, 'native', 'include'), join(library, 'native', 'include'), { recursive: true });
+    const nativeLib = join('native', 'build', platform, 'lib');
+    cpSync(join(root, nativeLib), join(library, nativeLib), { recursive: true });
     for (const { name, signature } of declarations) {
         if (!signature.startsWith('pub extern fn ')) continue;
         const module = name.slice(0, name.lastIndexOf('.'));

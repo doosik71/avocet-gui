@@ -2,7 +2,7 @@
 
 [Avocet](https://github.com/doosik71/avocet) 언어(`.avo`)로 작성하는 Windows·Linux용 네이티브 GUI 라이브러리입니다.
 
-> **상태: M1 공개 API 설계안.** 공개 함수 시그니처와 값 타입을 정의한 상태입니다. 창과 렌더링을 비롯한 실행 기능은 이후 마일스톤에서 구현합니다. [개발 마일스톤](docs/milestone.md)
+> **상태: M2 창과 이벤트.** Win32·Wayland·X11 창과 마우스·키보드 이벤트, CPU 단색 사각형 표시를 실행할 수 있습니다. [개발 마일스톤](docs/milestone.md)
 
 ## 목표
 
@@ -155,8 +155,8 @@ Avocet은 문장을 줄바꿈으로 구분하고, 선택 값은 `Some(value)`와
 
 위젯, 레이아웃, 트리 비교, 스타일, 애니메이션, 이벤트 분배는 모두 Avocet으로 작성합니다. `native/`는 OS와 GPU API에 닿는 부분만 담는 얇은 C 계층이며, 다음 이유로 필요합니다.
 
-- Avocet C FFI의 콜백은 호출이 끝나기 전에만 쓸 수 있습니다. `WndProc`, Wayland 리스너처럼 OS가 보관하는 콜백은 C 계층이 받아 이벤트 큐에 쌓고, Avocet은 `event.poll`로 꺼냅니다.
-- Direct3D와 DirectWrite는 COM 인터페이스이고, 현재 FFI는 값으로 전달하는 구조체와 Avocet 리스트 전달을 지원하지 않습니다. C 계층은 스칼라 인자만 받는 함수로 그리기 명령을 받아 내부에서 묶어 GPU로 보냅니다.
+- `WndProc`과 Wayland 리스너는 C 계층에서 플랫폼 이벤트를 받아 공통 큐에 넣습니다. Avocet은 `event.poll`이나 `event.wait`로 이벤트를 읽습니다.
+- C 계층은 플랫폼 API에 맞춰 창을 제어하고 CPU 프레임 버퍼를 표시합니다. Avocet은 논리 픽셀로 기록한 그리기 명령을 C 함수에 전달합니다.
 
 C 계층의 경계는 내부 구현이므로, FFI 기능이 늘어나 경계를 옮기더라도 공개 API는 바뀌지 않습니다.
 
@@ -227,18 +227,27 @@ avocet-gui/
 
 ## 요구 사항
 
-- [Avocet](https://github.com/doosik71/avocet) `0.1.0` 이상
-- Windows: Visual Studio 2022 Build Tools(C 컴파일러, Windows SDK), CMake 3.24 이상
-- Linux: GCC 또는 Clang, CMake 3.24 이상, `libwayland-dev`, `libxkbcommon-dev`, `libx11-dev`, `libvulkan-dev`, `libfreetype-dev`, `libharfbuzz-dev`, `libfontconfig-dev`
+- [Avocet](https://github.com/avocet-lang/avocet) 0.1.1 개발 빌드 이상과 Node.js 24
+- Windows는 Windows SDK가 포함된 MSVC 또는 MinGW-w64와 CMake 3.24 이상을 사용합니다.
+- Linux는 GCC 또는 Clang, CMake 3.24 이상, pkg-config, `libwayland-dev`, `libxkbcommon-dev`, `libx11-dev`, `wayland-protocols` 1.31 이상을 사용합니다.
 
-빌드 명령은 `native/` 계층이 생기는 [M2](docs/milestone.md#m2-창과-이벤트-v020)에서 확정합니다.
+저장소 루트에서 한 명령으로 C 계층과 저수준 예제를 빌드하고 실행할 수 있습니다.
+
+```sh
+node tools/build-m2.mjs --run
+```
+
+인자 없이 실행하면 빌드만 수행합니다. `--smoke`는 창을 열고 단색 프레임을 그린 뒤 크기를 변경하고 닫습니다. 결과물은 `target/m2/`에 생성되며, 사용자가 만든 Avocet 패키지는 `gui` 의존성의 `[native]` 설정을 상속합니다. 창과 이벤트 API는 메인 스레드에서 호출합니다.
+
+Linux는 Wayland 연결을 먼저 시도하고, 필수 프로토콜을 사용할 수 없으면 X11로 연결합니다. X11 경로를 직접 검사하려면 `WAYLAND_DISPLAY`와 `WAYLAND_SOCKET`을 해제합니다. [M2의 플랫폼별 동작](docs/milestone.md#m2-창과-이벤트-v020)
 
 ## 개발 검사
 
-공개 API 선언과 설계 예제를 Windows와 Linux에서 검사합니다. 저장소 루트에서 다음 명령을 실행합니다. 검사 도구에는 Node.js 24가 필요하며 CI는 Avocet `v0.1.0` 소스를 사용합니다.
+공개 API 선언과 설계 예제를 Windows와 Linux에서 검사합니다. 저장소 루트에서 먼저 네이티브 계층을 빌드한 뒤 다음 명령을 실행합니다.
 
 ```sh
-avocet fmt --check src tests examples/design
+node tools/build-m2.mjs
+avocet fmt --check src tests examples/design examples/window-events
 avocet check
 avocet test
 avocet test tests/local_dependency

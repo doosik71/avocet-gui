@@ -1,5 +1,7 @@
 use error
 use geom
+use native_status
+use c "avogui.h" as native
 
 /// An opaque identity for an open window.
 pub struct WindowId {
@@ -45,34 +47,109 @@ pub enum Cursor {
 }
 
 /// Opens a window on the main thread, or returns an error if the platform rejects the options.
-pub extern fn open(options: WindowOptions) -> Result<WindowId, error.GuiError>
+pub fn open(options: WindowOptions) -> Result<WindowId, error.GuiError> {
+    let minimum = size_limit(options.min_size)?
+    let maximum = size_limit(options.max_size)?
+    if options.title.contains("\0") {
+        return Err(native_status.failure(native.AG_INVALID, "open"))
+    }
+    let value = ffi {
+        native.ag_add_window(options.title.as_c_str(), options.width, options.height, minimum.w, minimum.h, maximum.w, maximum.h, flag(options.resizable), flag(options.decorations), flag(options.visible), flag(options.fullscreen))
+    }
+    if value < 0 {
+        return Err(native_status.failure(i32(value), "open"))
+    }
+    return Ok(WindowId { value: value })
+}
+
+fn size_limit(limit: geom.Size?) -> Result<geom.Size, error.GuiError> {
+    let size = limit ?? return Ok(geom.Size {})
+    if size.w <= 0.0 or size.h <= 0.0 {
+        return Err(native_status.failure(native.AG_INVALID, "open"))
+    }
+    return Ok(size)
+}
+
+fn flag(value: bool) -> i32 {
+    if value {
+        return 1
+    }
+    return 0
+}
 
 /// Closes a window and releases its platform resources. A closed ID reports WindowClosed.
-pub extern fn close(id: WindowId) -> Result<(), error.GuiError>
+pub fn close(id: WindowId) -> Result<(), error.GuiError> {
+    return native_status.checked(ffi {
+        native.ag_close(id.value)
+    }, "close")
+}
 
 /// Sets the title of an open window.
-pub extern fn set_title(id: WindowId, title: str) -> Result<(), error.GuiError>
+pub fn set_title(id: WindowId, title: str) -> Result<(), error.GuiError> {
+    if title.contains("\0") {
+        return Err(native_status.failure(native.AG_INVALID, "set title"))
+    }
+    return native_status.checked(ffi {
+        native.ag_set_title(id.value, title.as_c_str())
+    }, "set title")
+}
 
 /// Requests a positive client size in logical pixels.
-pub extern fn set_size(id: WindowId, size: geom.Size) -> Result<(), error.GuiError>
+pub fn set_size(id: WindowId, size: geom.Size) -> Result<(), error.GuiError> {
+    return native_status.checked(ffi {
+        native.ag_set_size(id.value, size.w, size.h)
+    }, "set size")
+}
 
 /// Requests a desktop position in logical pixels. Unsupported compositors return Unsupported.
-pub extern fn set_position(id: WindowId, position: geom.Point) -> Result<(), error.GuiError>
+pub fn set_position(id: WindowId, position: geom.Point) -> Result<(), error.GuiError> {
+    return native_status.checked(ffi {
+        native.ag_set_position(id.value, position.x, position.y)
+    }, "set position")
+}
 
 /// Enters or leaves fullscreen mode.
-pub extern fn set_fullscreen(id: WindowId, enabled: bool) -> Result<(), error.GuiError>
+pub fn set_fullscreen(id: WindowId, enabled: bool) -> Result<(), error.GuiError> {
+    return native_status.checked(ffi {
+        native.ag_set_fullscreen(id.value, flag(enabled))
+    }, "set fullscreen")
+}
 
 /// Requests that an open window be minimized or restored.
-pub extern fn set_minimized(id: WindowId, enabled: bool) -> Result<(), error.GuiError>
+pub fn set_minimized(id: WindowId, enabled: bool) -> Result<(), error.GuiError> {
+    return native_status.checked(ffi {
+        native.ag_set_minimized(id.value, flag(enabled))
+    }, "set minimized")
+}
 
 /// Shows or hides an open window.
-pub extern fn set_visible(id: WindowId, visible: bool) -> Result<(), error.GuiError>
+pub fn set_visible(id: WindowId, visible: bool) -> Result<(), error.GuiError> {
+    return native_status.checked(ffi {
+        native.ag_set_visible(id.value, flag(visible))
+    }, "set visible")
+}
 
 /// Returns whether the window currently receives keyboard input.
-pub extern fn is_focused(id: WindowId) -> Result<bool, error.GuiError>
+pub fn is_focused(id: WindowId) -> Result<bool, error.GuiError> {
+    let focused = ffi {
+        native.ag_is_focused(id.value)
+    }
+    if focused < 0 {
+        return Err(native_status.failure(focused, "query focus"))
+    }
+    return Ok(focused != 0)
+}
 
 /// Returns physical pixels per logical pixel for an open window.
-pub extern fn scale_factor(id: WindowId) -> Result<f32, error.GuiError>
+pub fn scale_factor(id: WindowId) -> Result<f32, error.GuiError> {
+    let scale = ffi {
+        native.ag_scale_factor(id.value)
+    }
+    if scale < 0.0 {
+        return Err(native_status.failure(i32(scale), "query scale factor"))
+    }
+    return Ok(scale)
+}
 
 /// Lists currently attached monitors.
 pub extern fn monitors() -> Result<[Monitor], error.GuiError>

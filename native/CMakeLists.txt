@@ -1,0 +1,46 @@
+cmake_minimum_required(VERSION 3.24)
+project(avogui LANGUAGES C)
+
+add_library(avogui SHARED gui.c)
+target_include_directories(avogui PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+set_target_properties(avogui PROPERTIES
+    C_STANDARD 11
+    C_STANDARD_REQUIRED ON
+    C_EXTENSIONS OFF
+    ARCHIVE_OUTPUT_DIRECTORY "$<1:${CMAKE_BINARY_DIR}/lib>"
+    LIBRARY_OUTPUT_DIRECTORY "$<1:${CMAKE_BINARY_DIR}/lib>"
+    RUNTIME_OUTPUT_DIRECTORY "$<1:${CMAKE_BINARY_DIR}/lib>"
+)
+if(WIN32)
+    target_sources(avogui PRIVATE win32/window.c)
+    target_link_libraries(avogui PRIVATE user32 gdi32)
+    set_target_properties(avogui PROPERTIES PREFIX "" WINDOWS_EXPORT_ALL_SYMBOLS ON)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(DESKTOP REQUIRED IMPORTED_TARGET wayland-client wayland-cursor xkbcommon x11)
+    pkg_check_modules(WAYLAND_PROTOCOLS REQUIRED wayland-protocols>=1.31)
+    pkg_get_variable(protocols wayland-protocols pkgdatadir)
+    find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
+
+    function(wayland_protocol name file)
+        set(xml "${protocols}/${file}")
+        set(header "${CMAKE_CURRENT_BINARY_DIR}/${name}-client-protocol.h")
+        set(code "${CMAKE_CURRENT_BINARY_DIR}/${name}-protocol.c")
+        add_custom_command(OUTPUT "${header}" "${code}"
+            COMMAND "${WAYLAND_SCANNER}" client-header "${xml}" "${header}"
+            COMMAND "${WAYLAND_SCANNER}" private-code "${xml}" "${code}"
+            DEPENDS "${xml}" VERBATIM)
+        target_sources(avogui PRIVATE "${header}" "${code}")
+    endfunction()
+
+    wayland_protocol(xdg-shell stable/xdg-shell/xdg-shell.xml)
+    wayland_protocol(xdg-decoration unstable/xdg-decoration/xdg-decoration-unstable-v1.xml)
+    wayland_protocol(fractional-scale staging/fractional-scale/fractional-scale-v1.xml)
+    wayland_protocol(viewporter stable/viewporter/viewporter.xml)
+    target_sources(avogui PRIVATE linux.c wayland/window.c x11/window.c)
+    target_include_directories(avogui PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+    target_compile_definitions(avogui PRIVATE _POSIX_C_SOURCE=200809L)
+    target_link_libraries(avogui PRIVATE PkgConfig::DESKTOP m)
+else()
+    message(FATAL_ERROR "Avocet GUI supports desktop Windows and Linux")
+endif()

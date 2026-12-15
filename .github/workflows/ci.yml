@@ -23,11 +23,11 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
-      - name: Check out Avocet v0.1.0
+      - name: Check out Avocet 0.1.1 development revision
         uses: actions/checkout@v6
         with:
-          repository: doosik71/avocet
-          ref: 6b893a16370a2ba905f09b530e2b421d925be381
+          repository: avocet-lang/avocet
+          ref: e6a16913ea94eeec73c519d9204d3ca4d0683a9d
           path: target/avocet-compiler
           persist-credentials: false
       - name: Build Avocet
@@ -39,11 +39,39 @@ jobs:
           cargo +stable build --locked --no-default-features --package avocet-cli --bin avocet
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           (Resolve-Path target/debug).Path >> $env:GITHUB_PATH
+      - name: Install Linux desktop dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwayland-dev libxkbcommon-dev libx11-dev wayland-protocols weston xvfb xauth
+      - name: Build M2 window example
+        run: node tools/build-m2.mjs
+      - name: Run Win32 window smoke test
+        if: runner.os == 'Windows'
+        run: ./target/m2/windows/window-events.exe --smoke
+      - name: Run Wayland and X11 window smoke tests
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          weston --backend=headless-backend.so --use-pixman --socket=m2-test --idle-time=0 > "$RUNNER_TEMP/m2-weston.log" 2>&1 &
+          compositor=$!
+          trap 'kill "$compositor" 2>/dev/null || true' EXIT
+          for attempt in {1..50}; do
+            [[ -S "$XDG_RUNTIME_DIR/m2-test" ]] && break
+            sleep 0.1
+          done
+          if [[ ! -S "$XDG_RUNTIME_DIR/m2-test" ]]; then
+            cat "$RUNNER_TEMP/m2-weston.log"
+            exit 1
+          fi
+          env -u DISPLAY WAYLAND_DISPLAY=m2-test target/m2/linux/window-events --smoke
+          env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a target/m2/linux/window-events --smoke
       - name: Check package, API and README
         shell: bash
         run: |
           avocet --version
-          avocet fmt --check src tests examples/design
+          avocet fmt --check src tests examples/design examples/window-events
           avocet pkg lock --check
           avocet check
           avocet test

@@ -1,0 +1,31 @@
+use error
+use c "avogui.h" as native
+
+pub fn failure(code: i32, operation: str) -> error.GuiError {
+    if code == native.AG_UNSUPPORTED {
+        return error.GuiError { kind: error.ErrorKind.Unsupported, message: "{operation}: operation is unsupported by this backend" }
+    }
+    if code == native.AG_INVALID {
+        return error.GuiError { kind: error.ErrorKind.InvalidArgument, message: "{operation}: invalid argument" }
+    }
+    if code == native.AG_CLOSED {
+        return error.GuiError { kind: error.ErrorKind.WindowClosed, message: "{operation}: window is closed" }
+    }
+    if code == native.AG_UNAVAILABLE {
+        return error.GuiError { kind: error.ErrorKind.Unavailable, message: "{operation}: display or resources unavailable" }
+    }
+    if code == native.AG_IO {
+        return error.GuiError { kind: error.ErrorKind.Io, message: "{operation}: display operation failed" }
+    }
+    if code == native.AG_RENDER {
+        return error.GuiError { kind: error.ErrorKind.Render, message: "{operation}: could not display the CPU frame" }
+    }
+    return error.GuiError { kind: error.ErrorKind.Other, message: "{operation}: unknown platform error" }
+}
+
+pub fn checked(code: i32, operation: str) -> Result<(), error.GuiError> {
+    if code < 0 {
+        return Err(failure(code, operation))
+    }
+    return Ok(())
+}
