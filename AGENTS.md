@@ -55,18 +55,6 @@ Add desktop fallback runner and fix activation exit code
 * 필요한 경우, 제목 뒤에 변경된 내용, 변경 이유, 중요한 제약 조건이나 호환성 노트 등을 설명하는 짧은 글머리 기호를 추가하라.
 * 커밋 메시지는 의도했던 계획이 아니라 실제 스테이지(stage)에 반영된 차이점(diff)과 일치해야 한다.
 
-## Local AI Collaboration
-
-* Use the ollama-qwen4 MCP server (if available) as a secondary AI model for the following tasks:
-  * Code review and static analysis
-  * Unit test generation
-  * Bug investigation
-  * Performance optimization suggestions
-  * Documentation review
-  * Alternative implementation proposals
-* Verify all Qwen4 responses independently before applying changes.
-* The primary agent is responsible for final decisions, code modifications, and validation.
-
 ## Avocet Specification
 
 * `avocet spec`을 실행하면 Avocet 언어의 사양을 확인할 수 있다.

@@ -19,3 +19,4 @@ __pycache__/
 # Lockfiles `avocet` writes next to workspace test fixtures.
 tests/**/Avocet.lock
 examples/**/Avocet.lock
+.vscode/settings.json
