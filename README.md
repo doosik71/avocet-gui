@@ -244,7 +244,11 @@ node tools/build-m2.mjs --run
 
 인자 없이 실행하면 빌드만 수행합니다. `--smoke`는 창을 열고 단색 프레임을 그린 뒤 크기를 변경하고 닫습니다. 결과물은 `target/m2/`에 생성되며, 사용자가 만든 Avocet 패키지는 `gui` 의존성의 `[native]` 설정을 상속합니다. 창과 이벤트 API는 메인 스레드에서 호출합니다.
 
-Linux는 Wayland 연결을 먼저 시도하고, 필수 프로토콜을 사용할 수 없으면 X11로 연결합니다. X11 경로를 직접 검사하려면 `WAYLAND_DISPLAY`와 `WAYLAND_SOCKET`을 해제합니다. [M2의 플랫폼별 동작](docs/milestone.md#m2-창과-이벤트-v020)
+Linux는 Wayland 연결을 먼저 시도하고, 필수 프로토콜을 사용할 수 없으면 X11로 연결합니다. X11 경로를 직접 검사하려면 `WAYLAND_DISPLAY`와 `WAYLAND_SOCKET`을 해제합니다. [M2의 플랫폼별 동작](docs/milestone.md#m2-창과-이벤트-v011)
+
+```sh
+unset WAYLAND_DISPLAY WAYLAND_SOCKET
+```
 
 ## 개발 검사
 
