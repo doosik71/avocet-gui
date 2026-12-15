@@ -1,4 +1,5 @@
 #include "backend.h"
+#include "render/renderer.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -272,27 +273,7 @@ int32_t ag_begin_frame(int64_t id)
         w->frame_width = width;
         w->frame_height = height;
     }
-    memset(w->frame, 0, count * sizeof *w->frame);
-    return 0;
-}
-
-static int edge(double px, int limit)
-{
-    if (px <= 0) return 0;
-    if (px >= limit) return limit;
-    return (int)(px + 0.5);
-}
-
-static unsigned channel(float value)
-{
-    if (value <= 0) return 0;
-    if (value >= 1) return 255;
-    return (unsigned)(value * 255 + 0.5f);
-}
-
-static unsigned blend(unsigned src, unsigned dst, unsigned alpha)
-{
-    return (src * alpha + dst * (255 - alpha) + 127) / 255;
+    return ag_renderer_begin(id, w->frame, width, height, w->scale);
 }
 
 int32_t ag_fill_rect(int64_t id, float x, float y, float width, float height,
@@ -302,36 +283,21 @@ int32_t ag_fill_rect(int64_t id, float x, float y, float width, float height,
     if (!w) return AG_CLOSED;
     if (!w->frame || !isfinite(x) || !isfinite(y) || !isfinite(width) || !isfinite(height) ||
         !isfinite(r) || !isfinite(g) || !isfinite(b) || !isfinite(a)) return AG_INVALID;
-    if (width <= 0 || height <= 0) return 0;
-    int left = edge((double)x * w->scale, w->frame_width);
-    int top = edge((double)y * w->scale, w->frame_height);
-    int right = edge(((double)x + width) * w->scale, w->frame_width);
-    int bottom = edge(((double)y + height) * w->scale, w->frame_height);
-    unsigned red = channel(r), green = channel(g), blue = channel(b), alpha = channel(a);
-    uint32_t solid = (red << 16) | (green << 8) | blue;
-    for (int row = top; row < bottom; ++row) {
-        uint32_t *line = w->frame + (size_t)row * w->frame_width;
-        for (int col = left; col < right; ++col) {
-            uint32_t dst = line[col];
-            line[col] = alpha == 255 ? solid :
-                (blend(red, (dst >> 16) & 255, alpha) << 16) |
-                (blend(green, (dst >> 8) & 255, alpha) << 8) |
-                blend(blue, dst & 255, alpha);
-        }
-    }
-    return 0;
+    return ag_renderer_fill_rect(id, x, y, width, height, r, g, b, a);
 }
 
 int32_t ag_end_frame(int64_t id)
 {
     struct ag_window *w = find_window(id);
     if (!w) return AG_CLOSED;
+    int rc = ag_renderer_end(id);
+    if (rc < 0) return rc;
     uint32_t *previous = w->pixels;
     int previous_width = w->pixel_width, previous_height = w->pixel_height;
     w->pixels = w->frame;
     w->pixel_width = w->frame_width;
     w->pixel_height = w->frame_height;
-    int rc = w->visible ? backend->present(w) : 0;
+    rc = w->visible ? backend->present(w) : 0;
     if (rc < 0) {
         w->pixels = previous;
         w->pixel_width = previous_width;
@@ -342,4 +308,9 @@ int32_t ag_end_frame(int64_t id)
         w->frame_height = previous_height;
     }
     return rc;
+}
+
+int32_t ag_cancel_frame(int64_t id)
+{
+    return find_window(id) ? ag_renderer_cancel(id) : AG_CLOSED;
 }

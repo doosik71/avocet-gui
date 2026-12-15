@@ -104,63 +104,308 @@ pub fn fill_rect(scene: mut Scene, rect: geom.Rect, paint: Paint) {
 }
 
 /// Fills a rectangle with corners rounded by a radius in logical pixels.
-pub extern fn fill_rounded_rect(scene: mut Scene, rect: geom.Rect, radius: f32, paint: Paint)
+pub fn fill_rounded_rect(scene: mut Scene, rect: geom.Rect, radius: f32, paint: Paint) {
+    push(scene, DrawCommand.FillRoundedRect { rect: rect, radius: radius, paint: paint })
+}
 
 /// Fills a path using its fill rule.
-pub extern fn fill_path(scene: mut Scene, path: Path, paint: Paint)
+pub fn fill_path(scene: mut Scene, path: Path, paint: Paint) {
+    push(scene, DrawCommand.FillPath { path: path, paint: paint })
+}
 
 /// Strokes a path using the requested line options.
-pub extern fn stroke_path(scene: mut Scene, path: Path, paint: Paint, stroke: Stroke)
+pub fn stroke_path(scene: mut Scene, path: Path, paint: Paint, stroke: Stroke) {
+    push(scene, DrawCommand.StrokePath { path: path, paint: paint, stroke: stroke })
+}
 
 /// Draws a shadow behind a path.
-pub extern fn draw_shadow(scene: mut Scene, path: Path, shadow: Shadow)
+pub fn draw_shadow(scene: mut Scene, path: Path, shadow: Shadow) {
+    push(scene, DrawCommand.Shadow { path: path, shadow: shadow })
+}
 
 /// Shapes and draws rich text within logical bounds.
-pub extern fn draw_text(scene: mut Scene, bounds: geom.Rect, spans: [text.Span])
+pub fn draw_text(scene: mut Scene, bounds: geom.Rect, spans: [text.Span]) {
+    push(scene, DrawCommand.Text { bounds: bounds, spans: spans })
+}
 
 /// Draws an image at the requested destination in logical pixels.
-pub extern fn draw_image(scene: mut Scene, image: image.Image, destination: geom.Rect)
+pub fn draw_image(scene: mut Scene, image: image.Image, destination: geom.Rect) {
+    push(scene, DrawCommand.Image { image: image, destination: destination })
+}
 
 /// Clips subsequent operations to the given logical rectangle.
-pub extern fn push_clip(scene: mut Scene, rect: geom.Rect)
+pub fn push_clip(scene: mut Scene, rect: geom.Rect) {
+    push(scene, DrawCommand.PushClip(rect))
+}
 
 /// Ends the innermost clip. Each clip push requires a matching pop.
-pub extern fn pop_clip(scene: mut Scene)
+pub fn pop_clip(scene: mut Scene) {
+    push(scene, DrawCommand.PopClip)
+}
 
 /// Composes a transform onto the current transform.
-pub extern fn push_transform(scene: mut Scene, transform: geom.Transform)
+pub fn push_transform(scene: mut Scene, transform: geom.Transform) {
+    push(scene, DrawCommand.PushTransform(transform))
+}
 
 /// Restores the previous transform after a matching push.
-pub extern fn pop_transform(scene: mut Scene)
+pub fn pop_transform(scene: mut Scene) {
+    push(scene, DrawCommand.PopTransform)
+}
 
 /// Starts a composited group with opacity from 0 through 1.
-pub extern fn push_layer(scene: mut Scene, opacity: f32)
+pub fn push_layer(scene: mut Scene, opacity: f32) {
+    push(scene, DrawCommand.PushLayer(opacity))
+}
 
 /// Composites and ends the innermost layer after a matching push.
-pub extern fn pop_layer(scene: mut Scene)
+pub fn pop_layer(scene: mut Scene) {
+    push(scene, DrawCommand.PopLayer)
+}
+
+fn path_data(path: Path) -> ([i32], [f32]) {
+    let mut verbs: [i32] = []
+    let mut coords: [f32] = []
+    for verb in path.verbs {
+        match verb {
+            PathVerb.MoveTo(point) => {
+                verbs.push(0)
+                coords.push(point.x)
+                coords.push(point.y)
+            }
+            PathVerb.LineTo(point) => {
+                verbs.push(1)
+                coords.push(point.x)
+                coords.push(point.y)
+            }
+            PathVerb.QuadraticTo { control: control, end: end } => {
+                verbs.push(2)
+                coords.push(control.x)
+                coords.push(control.y)
+                coords.push(end.x)
+                coords.push(end.y)
+            }
+            PathVerb.CubicTo { first: first, second: second, end: end } => {
+                verbs.push(3)
+                coords.push(first.x)
+                coords.push(first.y)
+                coords.push(second.x)
+                coords.push(second.y)
+                coords.push(end.x)
+                coords.push(end.y)
+            }
+            PathVerb.Close => verbs.push(4)
+        }
+    }
+    return (verbs, coords)
+}
+
+fn fill_data(stops: [color.Stop]) -> [f32] {
+    let mut values: [f32] = []
+    for stop in stops {
+        values.push(stop.at)
+        values.push(stop.color.r)
+        values.push(stop.color.g)
+        values.push(stop.color.b)
+        values.push(stop.color.a)
+    }
+    return values
+}
+
+fn set_fill(id: window.WindowId, paint: Paint) -> Result<(), error.GuiError> {
+    match paint {
+        Paint.Solid(value) => {
+            return native_status.checked(ffi {
+                native.ag_renderer_set_solid_fill(id.value, value.r, value.g, value.b, value.a)
+            }, "set solid paint")
+        }
+        Paint.Gradient(color.Gradient.Linear { start: start, end: end, stops: stops }) => {
+            let values = fill_data(stops)
+            return native_status.checked(ffi {
+                native.ag_renderer_set_linear_fill(id.value, start.x, start.y, end.x, end.y, values, i64(values.len))
+            }, "set linear gradient")
+        }
+        Paint.Gradient(color.Gradient.Radial { center: center, radius: radius, stops: stops }) => {
+            let values = fill_data(stops)
+            return native_status.checked(ffi {
+                native.ag_renderer_set_radial_fill(id.value, center.x, center.y, radius, values, i64(values.len))
+            }, "set radial gradient")
+        }
+    }
+}
+
+fn text_data(spans: [text.Span]) -> (str, [i64], str, [i64], [i64], [i32], [f32]) {
+    let mut content = ""
+    let mut lengths: [i64] = []
+    let mut families = ""
+    let mut family_lengths: [i64] = []
+    let mut font_ids: [i64] = []
+    let mut attributes: [i32] = []
+    let mut values: [f32] = []
+    for span in spans {
+        lengths.push(i64(span.content.len))
+        content = content + span.content
+        match span.style.family {
+            Some(family) => {
+                family_lengths.push(i64(family.len))
+                families = families + family
+            }
+            none => family_lengths.push(-1)
+        }
+        font_ids.push(match span.style.font {
+            Some(font) => font.identity
+            none => 0
+        })
+        let weight: i32 = match span.style.weight {
+            text.FontWeight.Thin => 100
+            text.FontWeight.Light => 300
+            text.FontWeight.Regular => 400
+            text.FontWeight.Medium => 500
+            text.FontWeight.Semibold => 600
+            text.FontWeight.Bold => 700
+            text.FontWeight.Black => 900
+        }
+        attributes.push(weight)
+        attributes.push(if span.style.italic {
+            1
+        } else {
+            0
+        })
+        attributes.push(match span.style.direction {
+            text.Direction.Auto => 0
+            text.Direction.LeftToRight => 1
+            text.Direction.RightToLeft => 2
+        })
+        attributes.push(match span.style.line_height {
+            Some(_) => 1
+            none => 0
+        })
+        attributes.push(match span.style.color {
+            Some(_) => 1
+            none => 0
+        })
+        values.push(span.style.size)
+        values.push(span.style.line_height ?? 0.0)
+        let paint = span.style.color ?? color.rgb(0.0, 0.0, 0.0)
+        values.push(paint.r)
+        values.push(paint.g)
+        values.push(paint.b)
+        values.push(paint.a)
+    }
+    return (content, lengths, families, family_lengths, font_ids, attributes, values)
+}
+
+fn present_command(id: window.WindowId, command: DrawCommand) -> Result<(), error.GuiError> {
+    match command {
+        DrawCommand.FillRect { rect: rect, paint: paint } => {
+            set_fill(id, paint)?
+            return native_status.checked(ffi {
+                native.ag_renderer_fill_rect_current(id.value, rect.x, rect.y, rect.w, rect.h)
+            }, "fill rectangle")
+        }
+        DrawCommand.FillRoundedRect { rect: rect, radius: radius, paint: paint } => {
+            set_fill(id, paint)?
+            return native_status.checked(ffi {
+                native.ag_renderer_fill_rounded_rect(id.value, rect.x, rect.y, rect.w, rect.h, radius)
+            }, "fill rounded rectangle")
+        }
+        DrawCommand.FillPath { path: path, paint: paint } => {
+            let (verbs, coords) = path_data(path)
+            set_fill(id, paint)?
+            let rule = match path.fill_rule {
+                FillRule.NonZero => 0
+                FillRule.EvenOdd => 1
+            }
+            return native_status.checked(ffi {
+                native.ag_renderer_fill_path(id.value, verbs, i64(verbs.len), coords, i64(coords.len), i32(rule))
+            }, "fill path")
+        }
+        DrawCommand.StrokePath { path: path, paint: paint, stroke: stroke } => {
+            let (verbs, coords) = path_data(path)
+            set_fill(id, paint)?
+            native_status.checked(ffi {
+                native.ag_renderer_copy_fill_to_stroke(id.value)
+            }, "set stroke paint")?
+            let cap = match stroke.cap {
+                LineCap.Butt => 0
+                LineCap.Round => 1
+                LineCap.Square => 2
+            }
+            let join = match stroke.join {
+                LineJoin.Miter => 0
+                LineJoin.Round => 1
+                LineJoin.Bevel => 2
+            }
+            let dashes = stroke.dashes ?? []
+            return native_status.checked(ffi {
+                native.ag_renderer_stroke_path(id.value, verbs, i64(verbs.len), coords, i64(coords.len), stroke.width, i32(cap), i32(join), stroke.miter_limit, dashes, i64(dashes.len), stroke.dash_offset)
+            }, "stroke path")
+        }
+        DrawCommand.PushClip(rect) => {
+            return native_status.checked(ffi {
+                native.ag_renderer_push_clip(id.value, rect.x, rect.y, rect.w, rect.h)
+            }, "push clip")
+        }
+        DrawCommand.PopClip => {
+            return native_status.checked(ffi {
+                native.ag_renderer_pop_clip(id.value)
+            }, "pop clip")
+        }
+        DrawCommand.PushTransform(transform) => {
+            return native_status.checked(ffi {
+                native.ag_renderer_push_transform(id.value, transform.xx, transform.xy, transform.yx, transform.yy, transform.dx, transform.dy)
+            }, "push transform")
+        }
+        DrawCommand.PopTransform => {
+            return native_status.checked(ffi {
+                native.ag_renderer_pop_transform(id.value)
+            }, "pop transform")
+        }
+        DrawCommand.PushLayer(opacity) => {
+            return native_status.checked(ffi {
+                native.ag_renderer_push_layer(id.value, opacity)
+            }, "push layer")
+        }
+        DrawCommand.PopLayer => {
+            return native_status.checked(ffi {
+                native.ag_renderer_pop_layer(id.value)
+            }, "pop layer")
+        }
+        DrawCommand.Shadow { path: path, shadow: shadow } => {
+            let (verbs, coords) = path_data(path)
+            return native_status.checked(ffi {
+                native.ag_renderer_draw_shadow(id.value, verbs, i64(verbs.len), coords, i64(coords.len), shadow.offset.x, shadow.offset.y, shadow.blur, shadow.spread, shadow.color.r, shadow.color.g, shadow.color.b, shadow.color.a)
+            }, "draw shadow")
+        }
+        DrawCommand.Text { bounds: bounds, spans: spans } => {
+            let (content, lengths, families, family_lengths, font_ids, attributes, values) = text_data(spans)
+            return native_status.checked(ffi {
+                native.ag_renderer_draw_text(id.value, bounds.x, bounds.y, bounds.w, bounds.h, content.as_c_str(), content.len, lengths, families.as_c_str(), families.len, family_lengths, font_ids, attributes, values, i64(spans.len))
+            }, "draw text")
+        }
+        DrawCommand.Image { image: bitmap, destination: destination } => {
+            let pixels = image.rgba(bitmap)
+            return native_status.checked(ffi {
+                native.ag_renderer_draw_image(id.value, image.width(bitmap), image.height(bitmap), pixels, i64(pixels.len), destination.x, destination.y, destination.w, destination.h)
+            }, "draw image")
+        }
+    }
+}
 
 /// Submits a scene to an open window. Closed windows or renderer errors are reported.
 pub fn present(id: window.WindowId, scene: Scene) -> Result<(), error.GuiError> {
-    for command in scene.commands {
-        match command {
-            DrawCommand.FillRect { rect: _, paint: Paint.Solid(_) } => {}
-            _ => {
-                return Err(native_status.failure(native.AG_UNSUPPORTED, "present draw command"))
-            }
-        }
-    }
     native_status.checked(ffi {
         native.ag_begin_frame(id.value)
     }, "begin frame")?
     for command in scene.commands {
-        match command {
-            DrawCommand.FillRect { rect: rect, paint: Paint.Solid(fill) } => {
-                let rc = ffi {
-                    native.ag_fill_rect(id.value, rect.x, rect.y, rect.w, rect.h, fill.r, fill.g, fill.b, fill.a)
+        match present_command(id, command) {
+            Ok(_) => {}
+            Err(e) => {
+                ffi {
+                    native.ag_cancel_frame(id.value)
                 }
-                native_status.checked(rc, "fill rectangle")?
+                return Err(e)
             }
-            _ => {}
         }
     }
     return native_status.checked(ffi {

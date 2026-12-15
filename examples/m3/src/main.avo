@@ -1,0 +1,214 @@
+use gui.color
+use gui.error
+use gui.event
+use gui.geom
+use gui.gfx
+use gui.image
+use gui.text
+use gui.window
+
+struct Showcase {
+    id: window.WindowId
+    width: f32
+    height: f32
+    mode: i64
+    font: text.Font?
+    png: image.Image
+    jpeg: image.Image
+    svg: image.Image
+}
+
+fn draw_vectors(frame: mut gfx.Scene) {
+    let gradient = color.Gradient.Linear { start: geom.Point { x: 30.0, y: 70.0 }, end: geom.Point { x: 270.0, y: 210.0 }, stops: [color.Stop { at: 0.0, color: color.rgb(0.10, 0.68, 0.92) }, color.Stop { at: 1.0, color: color.rgb(0.60, 0.26, 0.88) }] }
+    gfx.fill_rounded_rect(frame, geom.Rect { x: 28.0, y: 70.0, w: 245.0, h: 135.0 }, 20.0, gfx.Paint.Gradient(gradient))
+
+    let radial = color.Gradient.Radial { center: geom.Point { x: 390.0, y: 135.0 }, radius: 100.0, stops: [color.Stop { at: 0.0, color: color.rgb(1.0, 0.82, 0.20) }, color.Stop { at: 1.0, color: color.rgba(0.98, 0.31, 0.16, 0.12) }] }
+    gfx.fill_rect(frame, geom.Rect { x: 285.0, y: 35.0, w: 220.0, h: 200.0 }, gfx.Paint.Gradient(radial))
+
+    let star = gfx.Path { verbs: [gfx.PathVerb.MoveTo(geom.Point { x: 585.0, y: 60.0 }), gfx.PathVerb.LineTo(geom.Point { x: 615.0, y: 118.0 }), gfx.PathVerb.LineTo(geom.Point { x: 680.0, y: 127.0 }), gfx.PathVerb.LineTo(geom.Point { x: 632.0, y: 170.0 }), gfx.PathVerb.LineTo(geom.Point { x: 644.0, y: 230.0 }), gfx.PathVerb.LineTo(geom.Point { x: 585.0, y: 200.0 }), gfx.PathVerb.LineTo(geom.Point { x: 526.0, y: 230.0 }), gfx.PathVerb.LineTo(geom.Point { x: 538.0, y: 170.0 }), gfx.PathVerb.LineTo(geom.Point { x: 490.0, y: 127.0 }), gfx.PathVerb.LineTo(geom.Point { x: 555.0, y: 118.0 }), gfx.PathVerb.Close], fill_rule: gfx.FillRule.EvenOdd }
+    gfx.fill_path(frame, star, gfx.Paint.Solid(color.rgb(0.97, 0.37, 0.28)))
+
+    let line = gfx.Path { verbs: [gfx.PathVerb.MoveTo(geom.Point { x: 36.0, y: 275.0 }), gfx.PathVerb.CubicTo { first: geom.Point { x: 150.0, y: 220.0 }, second: geom.Point { x: 250.0, y: 330.0 }, end: geom.Point { x: 370.0, y: 265.0 } }], fill_rule: gfx.FillRule.NonZero }
+    gfx.stroke_path(frame, line, gfx.Paint.Solid(color.rgb(0.34, 0.92, 0.64)), gfx.Stroke { width: 8.0, cap: gfx.LineCap.Round, join: gfx.LineJoin.Round, dashes: Some([15.0, 8.0]) })
+
+    gfx.push_clip(frame, geom.Rect { x: 405.0, y: 250.0, w: 240.0, h: 80.0 })
+    gfx.fill_rect(frame, geom.Rect { x: 385.0, y: 270.0, w: 310.0, h: 42.0 }, gfx.Paint.Solid(color.rgb(0.20, 0.70, 0.95)))
+    gfx.pop_clip(frame)
+
+    gfx.push_transform(frame, geom.translation(30.0, 30.0))
+    gfx.fill_rounded_rect(frame, geom.Rect { x: 660.0, y: 264.0, w: 105.0, h: 52.0 }, 13.0, gfx.Paint.Solid(color.rgb(0.95, 0.54, 0.22)))
+    gfx.pop_transform(frame)
+    // The overlap makes group opacity visibly different from per-command opacity.
+    gfx.push_layer(frame, 0.48)
+    gfx.fill_rect(frame, geom.Rect { x: 80.0, y: 360.0, w: 140.0, h: 90.0 }, gfx.Paint.Solid(color.rgb(0.98, 0.26, 0.20)))
+    gfx.fill_rect(frame, geom.Rect { x: 150.0, y: 385.0, w: 140.0, h: 90.0 }, gfx.Paint.Solid(color.rgb(0.22, 0.55, 0.98)))
+    gfx.pop_layer(frame)
+}
+
+fn draw_shadow(frame: mut gfx.Scene) {
+    let card = gfx.Path { verbs: [gfx.PathVerb.MoveTo(geom.Point { x: 90.0, y: 125.0 }), gfx.PathVerb.LineTo(geom.Point { x: 370.0, y: 125.0 }), gfx.PathVerb.LineTo(geom.Point { x: 370.0, y: 305.0 }), gfx.PathVerb.LineTo(geom.Point { x: 90.0, y: 305.0 }), gfx.PathVerb.Close] }
+    gfx.draw_shadow(frame, card, gfx.Shadow { offset: geom.Point { x: 18.0, y: 20.0 }, blur: 18.0, spread: 3.0, color: color.rgba(0.0, 0.0, 0.0, 0.62) })
+    gfx.fill_path(frame, card, gfx.Paint.Solid(color.rgb(0.17, 0.68, 0.74)))
+}
+
+fn draw_text_scene(frame: mut gfx.Scene, width: f32, font: text.Font?) {
+    let style = text.TextStyle { font: font, family: Some("sans"), size: 28.0, line_height: Some(38.0), color: Some(color.rgb(0.95, 0.94, 0.88)), direction: text.Direction.Auto }
+    let text_width = if width < 584.0 {
+        width - 64.0
+    } else {
+        520.0
+    }
+    let spans = [text.Span { content: "한글과 English ", style: style }, text.Span { content: "العَرَبِيَّة", style: text.TextStyle { size: 28.0, color: Some(color.rgb(0.40, 0.82, 1.0)), direction: text.Direction.RightToLeft } }, text.Span { content: "  👩‍💻  é", style: style }]
+    match text.measure_spans(spans, Some(text_width)) {
+        Ok(metrics) => println("measured text: {metrics.width:.1}x{metrics.height:.1}, baseline={metrics.baseline:.1}, lines={metrics.lines}")
+        Err(e) => std.io.eprintln("text measurement failed: {e.message}")
+    }
+    gfx.draw_text(frame, geom.Rect { x: 32.0, y: 82.0, w: text_width, h: 220.0 }, spans)
+}
+
+fn draw_images(frame: mut gfx.Scene, png: image.Image, jpeg: image.Image, svg: image.Image) {
+    gfx.draw_image(frame, png, geom.Rect { x: 40.0, y: 92.0, w: 210.0, h: 150.0 })
+    gfx.draw_image(frame, jpeg, geom.Rect { x: 280.0, y: 92.0, w: 210.0, h: 150.0 })
+    gfx.draw_image(frame, svg, geom.Rect { x: 520.0, y: 92.0, w: 210.0, h: 150.0 })
+}
+
+fn render(app: Showcase) -> Result<(), error.GuiError> {
+    let mut frame = gfx.scene()
+    gfx.fill_rect(frame, geom.Rect { x: 0.0, y: 0.0, w: app.width, h: app.height }, gfx.Paint.Solid(color.rgb(0.075, 0.09, 0.13)))
+    match app.mode {
+        1 => draw_vectors(frame)
+        2 => draw_shadow(frame)
+        3 => draw_text_scene(frame, app.width, app.font)
+        _ => draw_images(frame, app.png, app.jpeg, app.svg)
+    }
+    return gfx.present(app.id, frame)
+}
+
+impl event.Handler for Showcase {
+    fn handle(self, current: event.Event) -> Result<event.RunControl<Showcase>, error.GuiError> {
+        let mut next = self
+        let mut redraw = false
+        match current {
+            event.Event.Window(win) => {
+                match win {
+                    event.WindowEvent.CloseRequested(_) => {
+                        return Ok(event.RunControl.Exit(next))
+                    }
+                    event.WindowEvent.Resized { window: _, size: size } => {
+                        next.width = size.w
+                        next.height = size.h
+                        redraw = true
+                    }
+                    event.WindowEvent.RedrawRequested(_) => {
+                        redraw = true
+                    }
+                    _ => {}
+                }
+            }
+            event.Event.Key(key) => {
+                match key.action {
+                    event.KeyAction.Down => {
+                        match key.key {
+                            event.Key.Digit1 => {
+                                next.mode = 1
+                            }
+                            event.Key.Digit2 => {
+                                next.mode = 2
+                            }
+                            event.Key.Digit3 => {
+                                next.mode = 3
+                            }
+                            event.Key.Digit4 => {
+                                next.mode = 4
+                            }
+                            event.Key.Escape => {
+                                return Ok(event.RunControl.Exit(next))
+                            }
+                            _ => {}
+                        }
+                        redraw = true
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        if redraw {
+            match render(next) {
+                Ok(_) => {}
+                Err(e) => std.io.eprintln("render mode {next.mode} failed: {e.message}")
+            }
+        }
+        return Ok(event.RunControl.Continue(next))
+    }
+}
+
+pub fn main() -> i32 {
+    let args = std.env.args()
+    let font: text.Font? = if args.len > 1 {
+        match text.load_font(args[1]) {
+            Ok(value) => {
+                println("loaded custom font from {args[1]}")
+                Some(value)
+            }
+            Err(e) => {
+                std.io.eprintln("custom font load failed: {e.message}")
+                return 1
+            }
+        }
+    } else {
+        none
+    }
+    let png = match image.load("examples/m3/assets/checker.png") {
+        Ok(value) => value
+        Err(e) => {
+            std.io.eprintln("PNG decode failed: {e.message}")
+            return 1
+        }
+    }
+    let jpeg = match image.load("examples/m3/assets/checker.jpg") {
+        Ok(value) => value
+        Err(e) => {
+            std.io.eprintln("JPEG decode failed: {e.message}")
+            return 1
+        }
+    }
+    let svg = match image.load("examples/m3/assets/checker.svg") {
+        Ok(value) => value
+        Err(e) => {
+            std.io.eprintln("SVG decode failed: {e.message}")
+            return 1
+        }
+    }
+    println("decoded PNG={image.width(png)}x{image.height(png)}, JPEG={image.width(jpeg)}x{image.height(jpeg)}, SVG={image.width(svg)}x{image.height(svg)}")
+
+    let options = window.WindowOptions { title: "M3 Rendering Showcase", width: 800.0, height: 520.0, min_size: Some(geom.Size { w: 420.0, h: 300.0 }) }
+    let id = match window.open(options) {
+        Ok(value) => value
+        Err(e) => {
+            std.io.eprintln("window open failed: {e.message}")
+            return 1
+        }
+    }
+    let mut app = Showcase { id: id, width: options.width, height: options.height, mode: 1, font: font, png: png, jpeg: jpeg, svg: svg }
+    println("Keys: 1 vectors, 2 shadow, 3 text, 4 images, Esc closes")
+    println("Waiting for window events; close the window or press Esc to exit")
+    let result = event.run<Showcase>(app)
+    println("Event loop ended. Press Enter in this terminal to close the window.")
+    match std.io.read_line() {
+        Ok(_) => {}
+        Err(e) => std.io.eprintln("terminal input failed: {e.message}")
+    }
+    let closed = window.close(id)
+    match (result, closed) {
+        (Ok(_), Ok(_)) => return 0
+        (Err(e), _) => {
+            std.io.eprintln("event loop failed: {e.message}")
+            return 1
+        }
+        (_, Err(e)) => {
+            std.io.eprintln("window close failed: {e.message}")
+            return 1
+        }
+    }
+}

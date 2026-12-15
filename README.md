@@ -150,11 +150,11 @@ Avocet은 문장을 줄바꿈으로 구분하고, 선택 값은 `Some(value)`와
 ├──────────────────────────────────────────────────────────────┤
 │ gui.window · gui.event · gui.gfx · gui.text  저수준 계층 (Avocet) │
 ├──────────────────────────────────────────────────────────────┤
-│ native/ (C11 shim, use c 로 호출)                               │
-│   Windows: Win32 · Direct3D 11 · DirectWrite · IMM32/TSF · UIA  │
+│ native/ (C11 shim · C++20 CPU renderer, use c 로 호출)           │
+│   Windows: Win32 · Direct3D 11 · FreeType/HarfBuzz · IMM32/TSF │
 │   Linux:   Wayland/X11 · Vulkan · FreeType/HarfBuzz/fontconfig │
 │            · text-input-v3/XIM · AT-SPI                        │
-│   공통:    CPU 래스터라이저 (GPU 대체 경로, 테스트 기준 이미지)     │
+│   공통:    Blend2D CPU 래스터라이저 · LunaSVG 정적 SVG             │
 └──────────────────────────────────────────────────────────────┘
 ```
 
@@ -163,16 +163,17 @@ Avocet은 문장을 줄바꿈으로 구분하고, 선택 값은 `Some(value)`와
 - `WndProc`과 Wayland 리스너는 C 계층에서 플랫폼 이벤트를 받아 공통 큐에 넣습니다. Avocet은 `event.poll`·`event.wait`로 이벤트를 직접 읽거나 `event.run`으로 핸들러에 전달합니다.
 - C 계층은 플랫폼 API에 맞춰 창을 제어하고 CPU 프레임 버퍼를 표시합니다. Avocet은 논리 픽셀로 기록한 그리기 명령을 C 함수에 전달합니다.
 
-C 계층의 경계는 내부 구현이므로, FFI 기능이 늘어나 경계를 옮기더라도 공개 API는 바뀌지 않습니다.
+C 계층의 경계는 내부 구현이므로, FFI 기능이 늘어나 경계를 옮기더라도 공개 API는 바뀌지 않습니다. 외부 렌더링 라이브러리와 라이선스 고지는 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)에 있습니다.
 
 ## 지원 플랫폼
 
 | OS | 최소 버전 | 창·입력 | 렌더링 | 텍스트 |
 | :--- | :--- | :--- | :--- | :--- |
-| Windows | Windows 10 1809 이상, x64 | Win32 | Direct3D 11 (WARP·CPU 대체) | DirectWrite |
+| Windows | Windows 10 1809 이상, x64 | Win32 | Direct3D 11 (WARP·CPU 대체) | FreeType, HarfBuzz |
 | Linux | glibc 2.31 이상, x86_64 | Wayland 우선, X11 대체 | Vulkan 1.1 (CPU 대체) | FreeType, HarfBuzz, fontconfig |
 
 ARM64와 macOS는 현재 범위에 포함하지 않습니다. 플랫폼별 코드는 `native/` 아래에만 두어 이후 추가할 수 있게 합니다.
+
 
 ## extern 기반 개발 전략
 

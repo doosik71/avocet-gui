@@ -8,6 +8,7 @@
 /native/build/
 /tests/local_dependency/Avocet.lock
 /examples/window-events/Avocet.lock
+/examples/**/target/
 /tests/prerequisite/Avocet.lock
 /tests/prerequisite/target/
 __pycache__/

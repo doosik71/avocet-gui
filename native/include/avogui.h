@@ -9,6 +9,7 @@
 #define AG_UNAVAILABLE -4
 #define AG_IO -5
 #define AG_RENDER -6
+#define AG_DECODE -7
 
 #define AG_OPENED 1
 #define AG_CLOSE_REQUESTED 2
@@ -98,6 +99,10 @@ struct ag_event {
     float dy;
 };
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 int64_t ag_add_window(const char *title, float width, float height, float min_width, float min_height,
                 float max_width, float max_height, int32_t resizable, int32_t decorations,
                 int32_t visible, int32_t fullscreen);
@@ -119,6 +124,59 @@ void ag_end_event_run(void);
 int32_t ag_begin_frame(int64_t id);
 int32_t ag_fill_rect(int64_t id, float x, float y, float width, float height,
                      float r, float g, float b, float a);
+int32_t ag_renderer_set_solid_fill(int64_t window, float r, float g, float b, float a);
+int32_t ag_renderer_fill_rect_current(int64_t window, float x, float y, float width, float height);
+int32_t ag_renderer_copy_fill_to_stroke(int64_t window);
+int32_t ag_renderer_set_linear_fill(int64_t window, float x0, float y0, float x1, float y1,
+                                    const float *stops, int64_t stop_count);
+int32_t ag_renderer_set_radial_fill(int64_t window, float cx, float cy, float radius,
+                                    const float *stops, int64_t stop_count);
+int32_t ag_renderer_fill_rounded_rect(int64_t window, float x, float y, float width, float height, float radius);
+int32_t ag_renderer_fill_path(int64_t window, const int32_t *verbs, int64_t verb_count,
+                              const float *coords, int64_t coord_count, int32_t fill_rule);
+int32_t ag_renderer_draw_shadow(int64_t window, const int32_t *verbs, int64_t verb_count,
+                                const float *coords, int64_t coord_count,
+                                float offset_x, float offset_y, float blur, float spread,
+                                float r, float g, float b, float a);
+int32_t ag_renderer_stroke_path(int64_t window, const int32_t *verbs, int64_t verb_count,
+                                const float *coords, int64_t coord_count, float width, int32_t cap,
+                                int32_t join, float miter_limit, const float *dashes,
+                                int64_t dash_count, float dash_offset);
+int32_t ag_renderer_push_clip(int64_t window, float x, float y, float width, float height);
+int32_t ag_renderer_pop_clip(int64_t window);
+int32_t ag_renderer_push_transform(int64_t window, float xx, float xy, float yx, float yy, float dx, float dy);
+int32_t ag_renderer_pop_transform(int64_t window);
+int32_t ag_renderer_push_layer(int64_t window, float opacity);
+int32_t ag_renderer_pop_layer(int64_t window);
+int32_t ag_renderer_draw_image(int64_t window, int64_t image_width, int64_t image_height,
+                               const uint8_t *rgba, int64_t byte_count,
+                               float x, float y, float width, float height);
+int32_t ag_text_load_font(const char *path, int64_t *identity_out);
+int32_t ag_text_measure_spans(const char *content, int64_t content_bytes, const int64_t *span_lengths,
+                              const char *families, int64_t family_bytes, const int64_t *family_lengths,
+                              const int64_t *font_ids, const int32_t *attributes, const float *values,
+                              int64_t span_count, float max_width, int32_t has_max_width,
+                              float *width_out, float *height_out, float *baseline_out, int64_t *lines_out);
+int32_t ag_renderer_draw_text(int64_t window, float x, float y, float width, float height,
+                              const char *content, int64_t content_bytes, const int64_t *span_lengths,
+                              const char *families, int64_t family_bytes, const int64_t *family_lengths,
+                              const int64_t *font_ids, const int32_t *attributes, const float *values,
+                              int64_t span_count);
 int32_t ag_end_frame(int64_t id);
+int32_t ag_cancel_frame(int64_t id);
+
+#define AG_IMAGE_AUTO 0
+#define AG_IMAGE_PNG 1
+#define AG_IMAGE_JPEG 2
+#define AG_IMAGE_SVG 3
+int32_t ag_image_dimensions(const uint8_t *data, int64_t byte_count, int32_t format,
+                            int64_t requested_width, int64_t requested_height,
+                            int64_t *width_out, int64_t *height_out);
+int32_t ag_image_decode_rgba(const uint8_t *data, int64_t byte_count, int32_t format,
+                             int64_t width, int64_t height, uint8_t *pixels, int64_t pixel_count);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

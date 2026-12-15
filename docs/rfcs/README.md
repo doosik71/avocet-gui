@@ -9,3 +9,4 @@
 ## 목록
 
 - [RFC 0001 — 상태를 전달하는 이벤트 루프](0001-event-run.md) — 승인
+- [RFC 0002 — M3 CPU 렌더링과 이미지 라이브러리](0002-m3-rendering-libraries.md) — 승인

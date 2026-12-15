@@ -15,10 +15,13 @@ pub fn failure(code: i32, operation: str) -> error.GuiError {
         return error.GuiError { kind: error.ErrorKind.Unavailable, message: "{operation}: display or resources unavailable" }
     }
     if code == native.AG_IO {
-        return error.GuiError { kind: error.ErrorKind.Io, message: "{operation}: display operation failed" }
+        return error.GuiError { kind: error.ErrorKind.Io, message: "{operation}: file or display I/O failed" }
     }
     if code == native.AG_RENDER {
         return error.GuiError { kind: error.ErrorKind.Render, message: "{operation}: could not display the CPU frame" }
+    }
+    if code == native.AG_DECODE {
+        return error.GuiError { kind: error.ErrorKind.Decode, message: "{operation}: invalid or unsupported image data" }
     }
     return error.GuiError { kind: error.ErrorKind.Other, message: "{operation}: unknown platform error" }
 }

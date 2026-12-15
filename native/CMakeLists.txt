@@ -1,19 +1,45 @@
 cmake_minimum_required(VERSION 3.24)
-project(avogui LANGUAGES C)
+project(avogui LANGUAGES C CXX)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
-add_library(avogui SHARED gui.c)
+include(FetchContent)
+set(FETCHCONTENT_BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/build/_deps" CACHE PATH "Shared source cache for native dependencies")
+
+set(BLEND2D_TEST OFF CACHE BOOL "" FORCE)
+set(BLEND2D_DEMOS OFF CACHE BOOL "" FORCE)
+set(BLEND2D_STATIC ON CACHE BOOL "" FORCE)
+FetchContent_Declare(blend2d
+    URL https://blend2d.com/download/blend2d-0.21.2.tar.gz
+    URL_HASH SHA256=234ba57a64153c96885a6271f15fdcf6c594ac8cb03adaad19abb8d3b2b533fa
+)
+
+set(LUNASVG_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(LUNASVG_DISABLE_EXTERNAL_RESOURCES ON CACHE BOOL "" FORCE)
+FetchContent_Declare(lunasvg
+    GIT_REPOSITORY https://github.com/sammycage/lunasvg.git
+    GIT_TAG 83c58df8103dc7dca423dfd824992af94d49bed6
+)
+
+FetchContent_MakeAvailable(blend2d lunasvg)
+
+add_library(avogui SHARED gui.c render/renderer.cpp render/text.cpp)
 target_include_directories(avogui PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 set_target_properties(avogui PROPERTIES
     C_STANDARD 11
     C_STANDARD_REQUIRED ON
     C_EXTENSIONS OFF
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
     ARCHIVE_OUTPUT_DIRECTORY "$<1:${CMAKE_BINARY_DIR}/lib>"
     LIBRARY_OUTPUT_DIRECTORY "$<1:${CMAKE_BINARY_DIR}/lib>"
     RUNTIME_OUTPUT_DIRECTORY "$<1:${CMAKE_BINARY_DIR}/lib>"
 )
 if(WIN32)
+    find_package(Freetype REQUIRED)
+    find_package(harfbuzz CONFIG REQUIRED)
     target_sources(avogui PRIVATE win32/window.c)
-    target_link_libraries(avogui PRIVATE user32 gdi32)
+    target_link_libraries(avogui PRIVATE user32 gdi32 Freetype::Freetype harfbuzz::harfbuzz blend2d::blend2d lunasvg::lunasvg)
     set_target_properties(avogui PROPERTIES PREFIX "" WINDOWS_EXPORT_ALL_SYMBOLS ON)
 
     add_executable(avogui_event_run_test EXCLUDE_FROM_ALL tests/win32_event_run.c)
@@ -25,6 +51,7 @@ if(WIN32)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(DESKTOP REQUIRED IMPORTED_TARGET wayland-client wayland-cursor xkbcommon x11)
+    pkg_check_modules(TEXT REQUIRED IMPORTED_TARGET harfbuzz freetype2 fontconfig)
     pkg_check_modules(WAYLAND_PROTOCOLS REQUIRED wayland-protocols>=1.31)
     pkg_get_variable(protocols wayland-protocols pkgdatadir)
     find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
@@ -47,7 +74,7 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_sources(avogui PRIVATE linux.c wayland/window.c x11/window.c)
     target_include_directories(avogui PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
     target_compile_definitions(avogui PRIVATE _POSIX_C_SOURCE=200809L)
-    target_link_libraries(avogui PRIVATE PkgConfig::DESKTOP m)
+    target_link_libraries(avogui PRIVATE PkgConfig::DESKTOP PkgConfig::TEXT blend2d::blend2d lunasvg::lunasvg m)
 else()
     message(FATAL_ERROR "Avocet GUI supports desktop Windows and Linux")
 endif()

@@ -1,5 +1,7 @@
 use color
 use error
+use native_status
+use c "avogui.h" as native
 
 /// An opaque font value used by the text shaper.
 pub struct Font {
@@ -51,10 +53,108 @@ pub struct Metrics {
 }
 
 /// Opens a font file. I/O and invalid font data are reported separately.
-pub extern fn load_font(path: str) -> Result<Font, error.GuiError>
+pub fn load_font(path: str) -> Result<Font, error.GuiError> {
+    if path.contains("\0") {
+        return Err(native_status.failure(native.AG_INVALID, "load font"))
+    }
+    let mut identity: i64 = 0
+    let rc = ffi {
+        native.ag_text_load_font(path.as_c_str(), ffi.addr_of(identity))
+    }
+    if rc < 0 {
+        return Err(native_status.failure(rc, "load font"))
+    }
+    return Ok(Font { identity: identity })
+}
 
 /// Shapes and measures plain text. Missing max_width permits unbounded layout.
-pub extern fn measure(content: str, style: TextStyle = TextStyle {}, max_width: f32? = none) -> Result<Metrics, error.GuiError>
+pub fn measure(content: str, style: TextStyle = TextStyle {}, max_width: f32? = none) -> Result<Metrics, error.GuiError> {
+    return measure_spans([Span { content: content, style: style }], max_width)
+}
 
 /// Shapes and measures styled fragments within the optional logical width.
-pub extern fn measure_spans(spans: [Span], max_width: f32? = none) -> Result<Metrics, error.GuiError>
+pub fn measure_spans(spans: [Span], max_width: f32? = none) -> Result<Metrics, error.GuiError> {
+    let (content, lengths, families, family_lengths, font_ids, attributes, values) = encode_spans(spans)
+    let limit = max_width ?? 0.0
+    let has_limit: i32 = match max_width {
+        Some(_) => 1
+        none => 0
+    }
+    let mut width: f32 = 0.0
+    let mut height: f32 = 0.0
+    let mut baseline: f32 = 0.0
+    let mut lines: i64 = 0
+    let rc = ffi {
+        native.ag_text_measure_spans(content.as_c_str(), content.len, lengths, families.as_c_str(), families.len, family_lengths, font_ids, attributes, values, i64(spans.len), limit, has_limit, ffi.addr_of(width), ffi.addr_of(height), ffi.addr_of(baseline), ffi.addr_of(lines))
+    }
+    if rc < 0 {
+        return Err(native_status.failure(rc, "measure text"))
+    }
+    return Ok(Metrics { width: width, height: height, baseline: baseline, lines: lines })
+}
+
+fn encode_spans(spans: [Span]) -> (str, [i64], str, [i64], [i64], [i32], [f32]) {
+    let mut content = ""
+    let mut lengths: [i64] = []
+    let mut families = ""
+    let mut family_lengths: [i64] = []
+    let mut font_ids: [i64] = []
+    let mut attributes: [i32] = []
+    let mut values: [f32] = []
+    for span in spans {
+        if span.content.contains("\0") {
+            lengths.push(-1)
+        } else {
+            lengths.push(i64(span.content.len))
+        }
+        content = content + span.content
+        match span.style.family {
+            Some(family) => {
+                family_lengths.push(i64(family.len))
+                families = families + family
+            }
+            none => family_lengths.push(-1)
+        }
+        let font_id = match span.style.font {
+            Some(font) => font.identity
+            none => 0
+        }
+        font_ids.push(font_id)
+        let weight: i32 = match span.style.weight {
+            FontWeight.Thin => 100
+            FontWeight.Light => 300
+            FontWeight.Regular => 400
+            FontWeight.Medium => 500
+            FontWeight.Semibold => 600
+            FontWeight.Bold => 700
+            FontWeight.Black => 900
+        }
+        attributes.push(weight)
+        attributes.push(if span.style.italic {
+            1
+        } else {
+            0
+        })
+        attributes.push(match span.style.direction {
+            Direction.Auto => 0
+            Direction.LeftToRight => 1
+            Direction.RightToLeft => 2
+        })
+        attributes.push(match span.style.line_height {
+            Some(_) => 1
+            none => 0
+        })
+        attributes.push(match span.style.color {
+            Some(_) => 1
+            none => 0
+        })
+        values.push(span.style.size)
+        values.push(span.style.line_height ?? 0.0)
+        let paint = span.style.color ?? color.rgb(0.0, 0.0, 0.0)
+        values.push(paint.r)
+        values.push(paint.g)
+        values.push(paint.b)
+        values.push(paint.a)
+    }
+    return (content, lengths, families, family_lengths, font_ids, attributes, values)
+}
