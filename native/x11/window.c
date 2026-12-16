@@ -492,8 +492,13 @@ static int open_x11(struct ag_window *w, const char *title)
     int width = ag_pixels(w->width, w->scale), height = ag_pixels(w->height, w->scale);
     w->width = (float)width / w->scale;
     w->height = (float)height / w->scale;
-    x->handle = XCreateSimpleWindow(display, RootWindow(display, screen), 0, 0, width, height, 0, 0,
-                                    BlackPixel(display, screen));
+    XSetWindowAttributes attrs = { 0 };
+    attrs.background_pixmap = None;
+    attrs.bit_gravity = NorthWestGravity;
+    x->handle = XCreateWindow(display, RootWindow(display, screen), 0, 0,
+                              (unsigned int)width, (unsigned int)height, 0,
+                              CopyFromParent, InputOutput, CopyFromParent,
+                              CWBackPixmap | CWBitGravity, &attrs);
     x->gc = XCreateGC(display, x->handle, 0, NULL);
     if (!x->gc || title_x11(w, title) < 0) {
         if (x->gc) XFreeGC(display, x->gc);
@@ -561,6 +566,7 @@ static int close_x11(struct ag_window *w)
 static int size_x11(struct ag_window *w, float width, float height)
 {
     if (!state(w)->handle) return AG_CLOSED;
+    w->bypass_pacing = true;
     int wp = ag_pixels(width, w->scale), hp = ag_pixels(height, w->scale);
     size_hints(w, wp, hp);
     XResizeWindow(display, state(w)->handle, wp, hp);
@@ -617,7 +623,7 @@ static int show_x11(struct ag_window *w, bool visible)
     if (w->visible == visible) return 0;
     if (visible) {
         XMapWindow(display, xid);
-        ag_emit(w, AG_REDRAW, 0, 0);
+        ag_window_damage_all(w);
     } else {
         XWithdrawWindow(display, xid, screen);
     }
@@ -961,11 +967,8 @@ static void dispatch(XEvent *event)
         break;
     }
     case Expose:
-        if (event->xexpose.count == 0) {
-            if (w->gpu_presented) ag_emit(w, AG_REDRAW, 0, 0);
-            else if (w->pixels) present_x11(w);
-            else ag_emit(w, AG_REDRAW, 0, 0);
-        }
+        ag_window_add_damage(w, event->xexpose.x, event->xexpose.y,
+                             event->xexpose.width, event->xexpose.height);
         break;
     case FocusIn:
     case FocusOut:
@@ -1040,6 +1043,14 @@ static void dispatch(XEvent *event)
     }
 }
 
+static int64_t redraw_wait_us_x11(struct ag_window *w, int64_t now_us)
+{
+    if (!w || !w->presented_once || w->bypass_pacing) return 0;
+    int64_t elapsed = now_us - w->last_present_us;
+    if (elapsed < 0 || elapsed >= AG_FRAME_INTERVAL_US) return 0;
+    return AG_FRAME_INTERVAL_US - elapsed;
+}
+
 static int pump_x11(int64_t timeout)
 {
     int64_t start = ag_linux_ms();
@@ -1048,15 +1059,20 @@ static int pump_x11(int64_t timeout)
             XEvent event;
             XNextEvent(display, &event);
             if (!XFilterEvent(&event, None)) dispatch(&event);
-            if (ag_events_pending()) return 0;
         }
+        int64_t pace = ag_next_pace_wait_ms();
+        if (pace == 0) return 0;
         int64_t remaining = timeout < 0 ? -1 : timeout - (ag_linux_ms() - start);
         if (timeout > 0 && remaining <= 0) return 0;
+        if (pace > 0 && (remaining < 0 || pace < remaining)) remaining = pace;
         struct pollfd fd = { .fd = ConnectionNumber(display), .events = POLLIN };
         int rc = poll(&fd, 1, remaining > INT_MAX ? INT_MAX : (int)remaining);
         if (rc < 0 && errno == EINTR) continue;
         if (rc < 0 || (fd.revents & (POLLERR | POLLHUP | POLLNVAL))) return AG_IO;
-        if (rc == 0 && (timeout == 0 || remaining <= INT_MAX)) return 0;
+        if (rc == 0) {
+            if (ag_next_pace_wait_ms() == 0) return 0;
+            if (timeout == 0 || (timeout > 0 && ag_linux_ms() - start >= timeout)) return 0;
+        }
     }
 }
 
@@ -1226,5 +1242,6 @@ const struct ag_backend ag_x11 = {
     .clipboard_read_png = clipboard_read_png_x11,
     .clipboard_write_png = clipboard_write_png_x11,
     .monitors = monitors_x11,
-    .export_handle = export_handle_x11
+    .export_handle = export_handle_x11,
+    .redraw_wait_us = redraw_wait_us_x11
 };

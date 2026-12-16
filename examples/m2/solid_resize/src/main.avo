@@ -73,6 +73,7 @@ impl event.Handler for ResizeState {
     fn handle(self, current: event.Event) -> Result<event.RunControl<ResizeState>, error.GuiError> {
         let mut next = self
         let mut needs_redraw = false
+        let mut redraw_reason = ""
         match current {
             event.Event.Window(win_event) => {
                 match win_event {
@@ -94,13 +95,16 @@ impl event.Handler for ResizeState {
                     event.WindowEvent.Focused(_) => {
                         next.focused = true
                         needs_redraw = true
+                        redraw_reason = "focused"
                     }
                     event.WindowEvent.Unfocused(_) => {
                         next.focused = false
                         needs_redraw = true
+                        redraw_reason = "unfocused"
                     }
                     event.WindowEvent.RedrawRequested(_) => {
                         needs_redraw = true
+                        redraw_reason = "redraw_requested"
                     }
                     event.WindowEvent.CloseRequested(_) => {
                         return Ok(event.RunControl.Exit(next))
@@ -115,11 +119,13 @@ impl event.Handler for ResizeState {
                             Some(event.PointerButton.Primary) => {
                                 next.palette = (next.palette + 1) % 5
                                 needs_redraw = true
+                                redraw_reason = "color"
                                 println("color -> {background_name(next.palette)}")
                             }
                             Some(event.PointerButton.Secondary) => {
                                 next.pure_solid = not next.pure_solid
                                 needs_redraw = true
+                                redraw_reason = "pure_solid"
                                 println("pure_solid -> {next.pure_solid}")
                             }
                             _ => {}
@@ -135,11 +141,13 @@ impl event.Handler for ResizeState {
                             event.Key.Space => {
                                 next.palette = (next.palette + 1) % 5
                                 needs_redraw = true
+                                redraw_reason = "color"
                                 println("color -> {background_name(next.palette)}")
                             }
                             event.Key.C => {
                                 next.pure_solid = not next.pure_solid
                                 needs_redraw = true
+                                redraw_reason = "pure_solid"
                                 println("pure_solid -> {next.pure_solid}")
                             }
                             event.Key.Escape => {
@@ -157,6 +165,10 @@ impl event.Handler for ResizeState {
         if needs_redraw {
             draw_frame(next.id, next.width, next.height, next.palette, next.pure_solid, next.focused)?
             next.redraws += 1
+            let redraws = next.redraws
+            let width = next.width
+            let height = next.height
+            println("redraw #{redraws} ({redraw_reason}): {width:.0}x{height:.0} ({background_name(next.palette)})")
         }
         return Ok(event.RunControl.Continue(next))
     }

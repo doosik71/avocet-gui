@@ -452,7 +452,40 @@ bool compute_dirty_region(const std::vector<RecordedCmd> &prev, const std::vecto
     return true;
 }
 
-int32_t execute_cpu(const ActiveFrame &f, uint32_t *pixels, bool partial, const RectF &dirty)
+BLRectI clamp_rect_i(int32_t x, int32_t y, int32_t w, int32_t h, int32_t max_w, int32_t max_h)
+{
+    if (w <= 0 || h <= 0 || max_w <= 0 || max_h <= 0) return BLRectI{ 0, 0, 0, 0 };
+    const int64_t x0 = std::max<int64_t>(0, x);
+    const int64_t y0 = std::max<int64_t>(0, y);
+    const int64_t x1 = std::min<int64_t>(max_w, static_cast<int64_t>(x) + static_cast<int64_t>(w));
+    const int64_t y1 = std::min<int64_t>(max_h, static_cast<int64_t>(y) + static_cast<int64_t>(h));
+    if (x1 <= x0 || y1 <= y0) return BLRectI{ 0, 0, 0, 0 };
+    return BLRectI{ static_cast<int>(x0), static_cast<int>(y0), static_cast<int>(x1 - x0), static_cast<int>(y1 - y0) };
+}
+
+BLRectI rectf_to_physical_px(const RectF &r, float scale, int32_t max_w, int32_t max_h)
+{
+    if (!r.valid() || max_w <= 0 || max_h <= 0) return BLRectI{ 0, 0, 0, 0 };
+    const float s = scale > 0.0f ? scale : 1.0f;
+    const int32_t x0 = static_cast<int32_t>(std::floor(r.x0 * s));
+    const int32_t y0 = static_cast<int32_t>(std::floor(r.y0 * s));
+    const int32_t x1 = static_cast<int32_t>(std::ceil(r.x1 * s));
+    const int32_t y1 = static_cast<int32_t>(std::ceil(r.y1 * s));
+    return clamp_rect_i(x0, y0, x1 - x0, y1 - y0, max_w, max_h);
+}
+
+BLRectI union_rect_i(const BLRectI &a, const BLRectI &b)
+{
+    if (a.w <= 0 || a.h <= 0) return b;
+    if (b.w <= 0 || b.h <= 0) return a;
+    const int x0 = std::min(a.x, b.x);
+    const int y0 = std::min(a.y, b.y);
+    const int x1 = std::max(a.x + a.w, b.x + b.w);
+    const int y1 = std::max(a.y + a.h, b.y + b.h);
+    return BLRectI{ x0, y0, x1 - x0, y1 - y0 };
+}
+
+int32_t execute_cpu(const ActiveFrame &f, uint32_t *pixels, bool partial, const BLRectI &dirty_px)
 {
     if (!pixels) return AG_RENDER;
     BLImage target;
@@ -462,10 +495,20 @@ int32_t execute_cpu(const ActiveFrame &f, uint32_t *pixels, bool partial, const 
     BLContext root_ctx;
     if (root_ctx.begin(target) != BL_SUCCESS) return AG_RENDER;
 
-    if (partial && dirty.valid()) {
+    RectF cull{};
+    const bool use_partial = partial && dirty_px.w > 0 && dirty_px.h > 0;
+    if (use_partial) {
+        /* Clip and clear in exact physical pixel coordinates before scaling to avoid 1 px DPI hairlines. */
+        root_ctx.clip_to_rect(dirty_px);
+        root_ctx.clear_rect(dirty_px);
         root_ctx.scale(f.scale, f.scale);
-        root_ctx.clip_to_rect(dirty.x0, dirty.y0, dirty.x1 - dirty.x0, dirty.y1 - dirty.y0);
-        root_ctx.clear_rect(dirty.x0, dirty.y0, dirty.x1 - dirty.x0, dirty.y1 - dirty.y0);
+        const float inv_s = f.scale > 0.0f ? (1.0f / f.scale) : 1.0f;
+        cull = RectF{
+            static_cast<float>(dirty_px.x) * inv_s,
+            static_cast<float>(dirty_px.y) * inv_s,
+            static_cast<float>(dirty_px.x + dirty_px.w) * inv_s,
+            static_cast<float>(dirty_px.y + dirty_px.h) * inv_s
+        };
     } else {
         root_ctx.clear_all();
         root_ctx.scale(f.scale, f.scale);
@@ -488,10 +531,10 @@ int32_t execute_cpu(const ActiveFrame &f, uint32_t *pixels, bool partial, const 
     int32_t rc = 0;
 
     for (const RecordedCmd &cmd : f.cmds) {
-        if (partial && layers.empty() && cmd.kind != CmdKind::PushClip && cmd.kind != CmdKind::PopClip &&
+        if (use_partial && layers.empty() && cmd.kind != CmdKind::PushClip && cmd.kind != CmdKind::PopClip &&
             cmd.kind != CmdKind::PushTransform && cmd.kind != CmdKind::PopTransform &&
             cmd.kind != CmdKind::PushLayer && cmd.kind != CmdKind::PopLayer) {
-            if (!rects_intersect(cmd.world_bounds, dirty)) continue;
+            if (!rects_intersect(cmd.world_bounds, cull)) continue;
         }
         switch (cmd.kind) {
         case CmdKind::FillRect:
@@ -1629,7 +1672,10 @@ extern "C" int32_t ag_renderer_draw_text(int64_t window, float x, float y, float
     return 0;
 }
 
-extern "C" int32_t ag_renderer_end_window(int64_t window, bool visible, bool *gpu_presented_out)
+extern "C" int32_t ag_renderer_end_window(int64_t window, bool visible,
+                                          bool has_damage, int32_t damage_x, int32_t damage_y,
+                                          int32_t damage_w, int32_t damage_h,
+                                          bool *gpu_presented_out)
 {
     if (!active(window) || frame_state.offscreen) return AG_INVALID;
     if (gpu_presented_out) *gpu_presented_out = false;
@@ -1644,6 +1690,11 @@ extern "C" int32_t ag_renderer_end_window(int64_t window, bool visible, bool *gp
     const bool same_geom = hist.width == frame_state.width && hist.height == frame_state.height &&
                            hist.scale == frame_state.scale;
 
+    const BLRectI os_damage = has_damage
+        ? clamp_rect_i(damage_x, damage_y, damage_w, damage_h, frame_state.width, frame_state.height)
+        : BLRectI{ 0, 0, 0, 0 };
+    const bool has_os_damage = os_damage.w > 0 && os_damage.h > 0;
+
     RectF dirty{};
     bool changed = true;
     if (same_geom && hist.was_gpu == can_gpu && !hist.cmds.empty()) {
@@ -1656,7 +1707,7 @@ extern "C" int32_t ag_renderer_end_window(int64_t window, bool visible, bool *gp
     int32_t rc = 0;
     bool gpu_used = false;
     if (can_gpu) {
-        if (!changed && visible) {
+        if (!changed && !has_os_damage && visible) {
             gpu_used = true;
             rc = 0;
         } else {
@@ -1665,22 +1716,28 @@ extern "C" int32_t ag_renderer_end_window(int64_t window, bool visible, bool *gp
                 gpu_used = true;
             } else if (rc == AG_UNAVAILABLE && frame_state.cpu_pixels) {
                 // Automatic CPU fallback when a GPU surface cannot be created.
-                rc = execute_cpu(frame_state, frame_state.cpu_pixels, false, {});
+                rc = execute_cpu(frame_state, frame_state.cpu_pixels, false, BLRectI{ 0, 0, 0, 0 });
                 gpu_used = false;
             }
         }
     } else {
         const size_t pixel_count = static_cast<size_t>(frame_state.width) * static_cast<size_t>(frame_state.height);
-        if (!changed && hist.cpu_pixels.size() == pixel_count && frame_state.cpu_pixels) {
+        if (!changed && !has_os_damage && hist.cpu_pixels.size() == pixel_count && frame_state.cpu_pixels) {
             std::memcpy(frame_state.cpu_pixels, hist.cpu_pixels.data(), pixel_count * sizeof(uint32_t));
             rc = 0;
         } else {
+            BLRectI dirty_px = changed
+                ? rectf_to_physical_px(dirty, frame_state.scale, frame_state.width, frame_state.height)
+                : BLRectI{ 0, 0, 0, 0 };
+            if (has_os_damage) dirty_px = union_rect_i(dirty_px, os_damage);
+            const bool covers_all = dirty_px.x == 0 && dirty_px.y == 0 &&
+                                    dirty_px.w == frame_state.width && dirty_px.h == frame_state.height;
             const bool partial = same_geom && !hist.was_gpu && hist.cpu_pixels.size() == pixel_count &&
-                                 dirty.valid() && frame_state.cpu_pixels;
+                                 dirty_px.w > 0 && dirty_px.h > 0 && !covers_all && frame_state.cpu_pixels;
             if (partial) {
                 std::memcpy(frame_state.cpu_pixels, hist.cpu_pixels.data(), pixel_count * sizeof(uint32_t));
             }
-            rc = execute_cpu(frame_state, frame_state.cpu_pixels, partial, dirty);
+            rc = execute_cpu(frame_state, frame_state.cpu_pixels, partial, dirty_px);
         }
     }
 
@@ -1718,7 +1775,7 @@ extern "C" int32_t ag_renderer_end_offscreen(uint8_t *rgba_out, int64_t byte_cou
         rc = compile_and_submit_gpu(frame_state, gpu, false, rgba_out, byte_count);
     }
     if (!gpu || rc == AG_UNAVAILABLE) {
-        rc = execute_cpu(frame_state, frame_state.cpu_pixels, false, {});
+        rc = execute_cpu(frame_state, frame_state.cpu_pixels, false, BLRectI{ 0, 0, 0, 0 });
         if (rc == 0) {
             const size_t count = static_cast<size_t>(frame_state.width) * static_cast<size_t>(frame_state.height);
             for (size_t i = 0; i < count; ++i) {
@@ -1741,7 +1798,7 @@ extern "C" int32_t ag_renderer_end(int64_t window)
         reset_active_frame();
         return AG_INVALID;
     }
-    int32_t rc = execute_cpu(frame_state, frame_state.cpu_pixels, false, {});
+    int32_t rc = execute_cpu(frame_state, frame_state.cpu_pixels, false, BLRectI{ 0, 0, 0, 0 });
     reset_active_frame();
     return rc;
 }

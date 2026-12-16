@@ -51,11 +51,13 @@ struct VkWindowSurface {
     int32_t kind = 0;
     VkSurfaceKHR surface = VK_NULL_HANDLE;
     VkSwapchainKHR swapchain = VK_NULL_HANDLE;
+    VkSwapchainKHR retired_swapchain = VK_NULL_HANDLE;
     VkSemaphore acquire_sem = VK_NULL_HANDLE;
     VkSemaphore render_sem = VK_NULL_HANDLE;
     VkFormat format = VK_FORMAT_B8G8R8A8_UNORM;
     int32_t width = 0;
     int32_t height = 0;
+    bool needs_recreate = false;
     std::vector<VkImage> images;
     std::vector<VkImageView> views;
     std::vector<VkFramebuffer> framebuffers;
@@ -492,6 +494,10 @@ void destroy_swapchain_only(VkWindowSurface &w)
         vk.fn.destroy_swapchain(vk.device, w.swapchain, nullptr);
         w.swapchain = VK_NULL_HANDLE;
     }
+    if (w.retired_swapchain) {
+        vk.fn.destroy_swapchain(vk.device, w.retired_swapchain, nullptr);
+        w.retired_swapchain = VK_NULL_HANDLE;
+    }
     w.width = w.height = 0;
 }
 
@@ -866,6 +872,22 @@ int32_t record_and_submit(const ag_gpu_frame *frame, VkRenderPass rp, VkFramebuf
 
     VkClearValue clear{};
     clear.color = {{ 0.0f, 0.0f, 0.0f, 1.0f }};
+    if (rp == vk.rp_present && frame->op_count > 0 && frame->quad_count > 0) {
+        for (size_t i = 0; i < frame->op_count; ++i) {
+            const ag_gpu_op &op = frame->ops[i];
+            if (op.kind != AG_GPU_OP_DRAW_QUADS || op.quad_count == 0) continue;
+            if (op.texture_key == 0 && op.first_quad < frame->quad_count) {
+                const ag_gpu_quad &q = frame->quads[op.first_quad];
+                if (q.xform1[3] == AG_GPU_MODE_SOLID && q.color[3] >= 0.999f &&
+                    q.rect[0] <= 0.5f && q.rect[1] <= 0.5f &&
+                    q.rect[2] * frame->scale >= static_cast<float>(frame->pixel_width) - 1.5f &&
+                    q.rect[3] * frame->scale >= static_cast<float>(frame->pixel_height) - 1.5f) {
+                    clear.color = {{ q.color[0], q.color[1], q.color[2], 1.0f }};
+                }
+            }
+            break;
+        }
+    }
     VkRenderPassBeginInfo rp_begin{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, nullptr, rp, fb,
         { { 0, 0 }, { static_cast<uint32_t>(fb_width), static_cast<uint32_t>(fb_height) } },
         1, &clear };
@@ -960,12 +982,26 @@ bool ensure_window_surface(const ag_gpu_frame *frame, VkWindowSurface &w)
     if (!w.render_sem && vk.fn.create_sem(vk.device, &sem_info, nullptr, &w.render_sem) != VK_SUCCESS)
         return false;
 
-    if (w.swapchain && w.width == frame->pixel_width && w.height == frame->pixel_height) return true;
+    if (w.swapchain && !w.needs_recreate && w.width == frame->pixel_width && w.height == frame->pixel_height) return true;
     vk.fn.device_wait_idle(vk.device);
-    destroy_swapchain_only(w);
+    for (VkFramebuffer fb : w.framebuffers) vk.fn.destroy_fb(vk.device, fb, nullptr);
+    for (VkImageView v : w.views) vk.fn.destroy_img_view(vk.device, v, nullptr);
+    w.framebuffers.clear();
+    w.views.clear();
+    w.images.clear();
+    if (w.retired_swapchain) {
+        vk.fn.destroy_swapchain(vk.device, w.retired_swapchain, nullptr);
+        w.retired_swapchain = VK_NULL_HANDLE;
+    }
+    VkSwapchainKHR old_swapchain = w.swapchain;
+    w.swapchain = VK_NULL_HANDLE;
+    w.width = w.height = 0;
 
     VkSurfaceCapabilitiesKHR caps{};
-    if (vk.fn.get_surf_caps(vk.phys, w.surface, &caps) != VK_SUCCESS) return false;
+    if (vk.fn.get_surf_caps(vk.phys, w.surface, &caps) != VK_SUCCESS) {
+        if (old_swapchain) vk.fn.destroy_swapchain(vk.device, old_swapchain, nullptr);
+        return false;
+    }
     uint32_t img_count = std::max<uint32_t>(2, caps.minImageCount);
     if (caps.maxImageCount > 0 && img_count > caps.maxImageCount) img_count = caps.maxImageCount;
 
@@ -979,7 +1015,10 @@ bool ensure_window_surface(const ag_gpu_frame *frame, VkWindowSurface &w)
     if (caps.maxImageExtent.width > 0) target_w = std::min(target_w, caps.maxImageExtent.width);
     if (caps.minImageExtent.height > 0) target_h = std::max(target_h, caps.minImageExtent.height);
     if (caps.maxImageExtent.height > 0) target_h = std::min(target_h, caps.maxImageExtent.height);
-    if (target_w == 0 || target_h == 0) return false;
+    if (target_w == 0 || target_h == 0) {
+        if (old_swapchain) vk.fn.destroy_swapchain(vk.device, old_swapchain, nullptr);
+        return false;
+    }
 
     VkCompositeAlphaFlagBitsKHR alpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
     if (!(caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR)) {
@@ -1005,7 +1044,15 @@ bool ensure_window_surface(const ag_gpu_frame *frame, VkWindowSurface &w)
     sc.compositeAlpha = alpha;
     sc.presentMode = VK_PRESENT_MODE_FIFO_KHR;
     sc.clipped = VK_TRUE;
-    if (vk.fn.create_swapchain(vk.device, &sc, nullptr, &w.swapchain) != VK_SUCCESS) return false;
+    sc.oldSwapchain = old_swapchain;
+    VkResult sc_res = vk.fn.create_swapchain(vk.device, &sc, nullptr, &w.swapchain);
+    if (sc_res != VK_SUCCESS) {
+        if (old_swapchain) vk.fn.destroy_swapchain(vk.device, old_swapchain, nullptr);
+        return false;
+    }
+    /* Keep old_swapchain alive until the new swapchain presents its first buffer so
+     * Wayland WSI does not destroy the currently displayed wl_buffer before attach+commit. */
+    w.retired_swapchain = old_swapchain;
 
     uint32_t count = 0;
     vk.fn.get_swapchain_imgs(vk.device, w.swapchain, &count, nullptr);
@@ -1023,6 +1070,7 @@ bool ensure_window_surface(const ag_gpu_frame *frame, VkWindowSurface &w)
     }
     w.width = static_cast<int32_t>(target_w);
     w.height = static_cast<int32_t>(target_h);
+    w.needs_recreate = false;
     return true;
 }
 
@@ -1048,8 +1096,7 @@ int32_t vulkan_render_window(const ag_gpu_frame *frame)
         uint32_t index = 0;
         VkResult acq = vk.fn.acquire_next(vk.device, w.swapchain, UINT64_MAX, w.acquire_sem, VK_NULL_HANDLE, &index);
         if (acq == VK_ERROR_OUT_OF_DATE_KHR) {
-            vk.fn.device_wait_idle(vk.device);
-            destroy_swapchain_only(w);
+            w.needs_recreate = true;
             continue;
         }
         if (acq != VK_SUCCESS && acq != VK_SUBOPTIMAL_KHR) return AG_RENDER;
@@ -1060,15 +1107,28 @@ int32_t vulkan_render_window(const ag_gpu_frame *frame)
         if (frame->present_window) {
             VkPresentInfoKHR pi{ VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, nullptr, 1, &w.render_sem, 1, &w.swapchain, &index, nullptr };
             VkResult pres = vk.fn.queue_present(vk.queue, &pi);
-            if (pres == VK_ERROR_OUT_OF_DATE_KHR || pres == VK_SUBOPTIMAL_KHR || acq == VK_SUBOPTIMAL_KHR) {
-                vk.fn.device_wait_idle(vk.device);
-                destroy_swapchain_only(w);
+            if (w.retired_swapchain && (pres == VK_SUCCESS || pres == VK_SUBOPTIMAL_KHR)) {
+                vk.fn.destroy_swapchain(vk.device, w.retired_swapchain, nullptr);
+                w.retired_swapchain = VK_NULL_HANDLE;
+            }
+            if (pres == VK_ERROR_OUT_OF_DATE_KHR) {
+                w.needs_recreate = true;
+                continue;
+            }
+            if (pres == VK_SUBOPTIMAL_KHR || acq == VK_SUBOPTIMAL_KHR) {
+                /* Keep the swapchain alive until the next frame so the presented buffer remains visible. */
+                w.needs_recreate = true;
                 return 0;
             }
             if (pres != VK_SUCCESS) return AG_RENDER;
-        } else if (acq == VK_SUBOPTIMAL_KHR) {
-            vk.fn.device_wait_idle(vk.device);
-            destroy_swapchain_only(w);
+        } else {
+            if (w.retired_swapchain) {
+                vk.fn.destroy_swapchain(vk.device, w.retired_swapchain, nullptr);
+                w.retired_swapchain = VK_NULL_HANDLE;
+            }
+            if (acq == VK_SUBOPTIMAL_KHR) {
+                w.needs_recreate = true;
+            }
         }
         return 0;
     }

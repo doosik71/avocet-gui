@@ -146,7 +146,11 @@ static void paint(struct ag_window *w, HWND hwnd)
                       w->pixels, &bitmap, DIB_RGB_COLORS, SRCCOPY);
     } else {
         FillRect(dc, &paint_info.rcPaint, (HBRUSH)GetStockObject(BLACK_BRUSH));
-        if (state(w)->ready) ag_emit(w, AG_REDRAW, 0, 0);
+        if (state(w)->ready) {
+            ag_window_add_damage(w, paint_info.rcPaint.left, paint_info.rcPaint.top,
+                                 paint_info.rcPaint.right - paint_info.rcPaint.left,
+                                 paint_info.rcPaint.bottom - paint_info.rcPaint.top);
+        }
     }
     EndPaint(hwnd, &paint_info);
 }
@@ -735,7 +739,7 @@ static int show_win32(struct ag_window *w, bool visible)
         }
     }
     ShowWindow(state(w)->handle, visible ? SW_SHOW : SW_HIDE);
-    if (visible) ag_emit(w, AG_REDRAW, 0, 0);
+    if (visible) ag_window_damage_all(w);
     return 0;
 }
 

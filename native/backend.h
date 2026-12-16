@@ -25,6 +25,13 @@ struct ag_window {
     bool gpu_presented;
     bool unconfigured;
     bool attention_pending;
+    bool needs_resize_event;
+    bool needs_redraw;
+    bool has_damage;
+    bool presented_once;
+    bool bypass_pacing;
+    int32_t damage_x, damage_y, damage_w, damage_h;
+    int64_t last_present_us;
     float width, height, scale;
     float min_width, min_height, max_width, max_height;
     bool resizable, decorations, visible, fullscreen, focused;
@@ -56,6 +63,8 @@ struct ag_backend {
     int (*clipboard_write_png)(const uint8_t *png, size_t size);
     int (*monitors)(struct ag_monitor **out, int32_t *count_out);
     int (*export_handle)(struct ag_window *, char *buf, size_t cap);
+    void (*before_present)(struct ag_window *);
+    int64_t (*redraw_wait_us)(struct ag_window *, int64_t now_us);
 };
 
 extern const struct ag_backend ag_win32;
@@ -66,10 +75,19 @@ const struct ag_backend *ag_active_backend(void);
 struct ag_window *ag_find_window(int64_t id);
 struct ag_window *ag_window_modal_child(int64_t id);
 bool ag_window_has_modal_child(int64_t id);
+#define AG_FRAME_INTERVAL_US 16667
+
+int64_t ag_monotonic_us(void);
 void ag_request_modal_attention(struct ag_window *modal);
+void ag_window_add_damage(struct ag_window *w, int32_t x, int32_t y, int32_t width, int32_t height);
+void ag_window_add_damage_logical(struct ag_window *w, float x, float y, float width, float height);
+void ag_window_damage_all(struct ag_window *w);
+void ag_window_clamp_damage(struct ag_window *w);
+void ag_window_clear_damage(struct ag_window *w);
 void ag_free_monitors(struct ag_monitor *list, int32_t count);
 int ag_pixels(float logical, float scale);
 bool ag_events_pending(void);
+int64_t ag_next_pace_wait_ms(void);
 void ag_resize(struct ag_window *, float width, float height);
 void ag_scale(struct ag_window *, float scale);
 void ag_focus(struct ag_window *, bool focused);

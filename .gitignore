@@ -13,6 +13,7 @@
 /tests/prerequisite/target/
 __pycache__/
 *.log
+/build/
 
 # Release archives produced by tools/package-release.py
 /dist/

@@ -48,10 +48,14 @@ struct wayland_window {
     struct xdg_dialog_v1 *dialog;
 #endif
     struct shm_frame *frames;
+    struct wl_callback *frame_cb;
     char *title;
-    bool configured, fullscreen_active, maximized, activated, pending_frame;
-    int pending_width, pending_height, frame_count;
-    float preferred_width, preferred_height;
+    bool configured, fullscreen_active, maximized, activated, resizing, newly_activated, finished_resizing;
+    bool pending_frame, has_pending_serial, frame_pending;
+    uint32_t pending_serial;
+    int pending_width, pending_height, committed_width, committed_height, frame_count;
+    float preferred_width, preferred_height, committed_scale;
+    int64_t frame_requested_us;
     unsigned fractional_scale;
     int32_t cursor, ime_x, ime_y, ime_width, ime_height;
 };
@@ -155,6 +159,7 @@ static uint32_t repeat_key;
 static int64_t repeat_at;
 static int asynchronous_error;
 
+static void before_present_wayland(struct ag_window *w);
 static int present_wayland(struct ag_window *w);
 static void cancel_touches(struct wayland_window *win);
 static struct wayland_window *state(struct ag_window *w) { return w->platform; }
@@ -770,6 +775,43 @@ static int shm_file(size_t bytes)
     return fd;
 }
 
+static void clear_frame_callback(struct wayland_window *win)
+{
+    if (!win) return;
+    if (win->frame_cb) {
+        wl_callback_destroy(win->frame_cb);
+        win->frame_cb = NULL;
+    }
+    win->frame_pending = false;
+    win->frame_requested_us = 0;
+}
+
+static void frame_done(void *data, struct wl_callback *cb, uint32_t time)
+{
+    (void)time;
+    struct wayland_window *win = data;
+    if (win->frame_cb == cb) win->frame_cb = NULL;
+    wl_callback_destroy(cb);
+    win->frame_pending = false;
+    win->frame_requested_us = 0;
+}
+
+static const struct wl_callback_listener frame_callback_listener = { .done = frame_done };
+
+static int64_t redraw_wait_us_wayland(struct ag_window *w, int64_t now_us)
+{
+    struct wayland_window *win = state(w);
+    if (!win || !w->presented_once || w->gpu_presented || w->bypass_pacing || !win->frame_pending) return 0;
+    /* Watchdog safeguard: if compositor pauses wl_surface.frame (minimized/occluded), recover cleanly. */
+    const int64_t watchdog_us = 250000;
+    int64_t waited = now_us - win->frame_requested_us;
+    if (waited < 0 || waited >= watchdog_us) {
+        clear_frame_callback(win);
+        return 0;
+    }
+    return watchdog_us - waited;
+}
+
 static int present_wayland(struct ag_window *w)
 {
     struct wayland_window *win = state(w);
@@ -811,12 +853,18 @@ static int present_wayland(struct ag_window *w)
     ++win->frame_count;
     wl_buffer_add_listener(frame->buffer, &buffer_listener, frame);
 
-    int logical_width = ag_pixels(w->width, 1), logical_height = ag_pixels(w->height, 1);
-    xdg_surface_set_window_geometry(win->shell_surface, 0, 0, logical_width, logical_height);
-    if (win->viewport) wp_viewport_set_destination(win->viewport, logical_width, logical_height);
-    else wl_surface_set_buffer_scale(win->surface, (int)w->scale);
+    before_present_wayland(w);
     wl_surface_attach(win->surface, frame->buffer, 0, 0);
     wl_surface_damage_buffer(win->surface, 0, 0, width, height);
+    /* Request wl_surface.frame strictly before commit to pace CPU SHM frames to compositor VSync. */
+    if (!win->frame_cb) {
+        win->frame_cb = wl_surface_frame(win->surface);
+        if (win->frame_cb) {
+            wl_callback_add_listener(win->frame_cb, &frame_callback_listener, win);
+            win->frame_pending = true;
+            win->frame_requested_us = ag_monotonic_us();
+        }
+    }
     wl_surface_commit(win->surface);
     return wl_display_flush(display) < 0 && errno != EAGAIN ? AG_IO : 0;
 }
@@ -832,6 +880,25 @@ static void apply_surface_scale(struct wayland_window *win)
         int iscale = (int)(w->scale + 0.5f);
         if (iscale < 1) iscale = 1;
         wl_surface_set_buffer_scale(win->surface, iscale);
+    }
+}
+
+static void before_present_wayland(struct ag_window *w)
+{
+    struct wayland_window *win = state(w);
+    if (!win || !win->surface || !win->shell_surface || !win->configured) return;
+    if (win->has_pending_serial) {
+        xdg_surface_ack_configure(win->shell_surface, win->pending_serial);
+        win->has_pending_serial = false;
+    }
+    int logical_width = ag_pixels(w->width, 1), logical_height = ag_pixels(w->height, 1);
+    if (win->committed_width != logical_width || win->committed_height != logical_height ||
+        win->committed_scale != w->scale) {
+        xdg_surface_set_window_geometry(win->shell_surface, 0, 0, logical_width, logical_height);
+        apply_surface_scale(win);
+        win->committed_width = logical_width;
+        win->committed_height = logical_height;
+        win->committed_scale = w->scale;
     }
 }
 
@@ -905,17 +972,36 @@ static void configure_surface(void *data, struct xdg_surface *surface, uint32_t 
 {
     struct wayland_window *win = data;
     struct ag_window *w = win->owner;
-    xdg_surface_ack_configure(surface, serial);
     float width = win->pending_width > 0 ? (float)win->pending_width : win->preferred_width;
     float height = win->pending_height > 0 ? (float)win->pending_height : win->preferred_height;
     bool first = !win->configured;
+    bool size_changed = (width != w->width || height != w->height);
     win->configured = true;
     w->unconfigured = false;
     ag_resize(w, width, height);
-    int logical_width = ag_pixels(w->width, 1), logical_height = ag_pixels(w->height, 1);
-    xdg_surface_set_window_geometry(win->shell_surface, 0, 0, logical_width, logical_height);
-    apply_surface_scale(win);
-    if (first) ag_emit(w, AG_REDRAW, 0, 0);
+    if (first || !size_changed) {
+        /* Ack initial map and non-resize state changes immediately; defer resize ack/geometry
+         * until before_present_wayland so the compositor applies them atomically with the new buffer. */
+        xdg_surface_ack_configure(surface, serial);
+        win->has_pending_serial = false;
+        int logical_width = ag_pixels(w->width, 1), logical_height = ag_pixels(w->height, 1);
+        xdg_surface_set_window_geometry(win->shell_surface, 0, 0, logical_width, logical_height);
+        apply_surface_scale(win);
+        win->committed_width = logical_width;
+        win->committed_height = logical_height;
+        win->committed_scale = w->scale;
+    } else {
+        win->pending_serial = serial;
+        win->has_pending_serial = true;
+    }
+    if (first || win->newly_activated || win->finished_resizing || (size_changed && !win->resizing)) {
+        /* First frame and non-drag configure transitions render immediately without stalling on an old callback. */
+        clear_frame_callback(win);
+        w->bypass_pacing = true;
+    }
+    win->newly_activated = false;
+    win->finished_resizing = false;
+    if (first) ag_window_damage_all(w);
     if (win->pending_frame) {
         int rc = present_wayland(w);
         if (rc < 0) asynchronous_error = rc;
@@ -933,13 +1019,18 @@ static void configure_toplevel(void *data, struct xdg_toplevel *toplevel, int32_
     win->fullscreen_active = false;
     win->maximized = false;
     bool was_activated = win->activated;
+    bool was_resizing = win->resizing;
     win->activated = false;
+    win->resizing = false;
     uint32_t *flag;
     wl_array_for_each(flag, states) {
         if (*flag == XDG_TOPLEVEL_STATE_FULLSCREEN) win->fullscreen_active = true;
         if (*flag == XDG_TOPLEVEL_STATE_MAXIMIZED) win->maximized = true;
         if (*flag == XDG_TOPLEVEL_STATE_ACTIVATED) win->activated = true;
+        if (*flag == XDG_TOPLEVEL_STATE_RESIZING) win->resizing = true;
     }
+    win->newly_activated = (win->activated && !was_activated);
+    win->finished_resizing = (was_resizing && !win->resizing);
     if (win->activated && !was_activated && ag_window_has_modal_child(win->owner->id)) {
         raise_modal_child(win, last_serial);
     }
@@ -1009,6 +1100,7 @@ static void unmap(struct wayland_window *win)
         }
     }
     while (win->frames) release_frame(win->frames);
+    clear_frame_callback(win);
     ag_renderer_destroy_window(win->owner->id);
     win->owner->native_handle = 0;
     win->owner->gpu_presented = false;
@@ -1034,8 +1126,12 @@ static void unmap(struct wayland_window *win)
     win->fractional = NULL;
     win->viewport = NULL;
     win->pending_width = win->pending_height = 0;
+    win->committed_width = win->committed_height = 0;
+    win->committed_scale = 0.0f;
+    win->pending_serial = 0;
     win->fractional_scale = 0;
-    win->configured = win->fullscreen_active = win->maximized = win->activated = win->pending_frame = false;
+    win->configured = win->fullscreen_active = win->maximized = win->activated = win->resizing = false;
+    win->newly_activated = win->finished_resizing = win->pending_frame = win->has_pending_serial = false;
 }
 
 static int map_window(struct wayland_window *win)
@@ -1138,6 +1234,7 @@ static int size_wayland(struct ag_window *w, float width, float height)
 {
     struct wayland_window *win = state(w);
     if (w->fullscreen || win->fullscreen_active || win->maximized) return AG_UNSUPPORTED;
+    w->bypass_pacing = true;
     win->preferred_width = (float)ag_pixels(width, 1);
     win->preferred_height = (float)ag_pixels(height, 1);
     win->pending_width = win->pending_height = 0;
@@ -1170,6 +1267,7 @@ static int minimize_wayland(struct ag_window *w, bool enabled)
 {
     struct wayland_window *win = state(w);
     if (!enabled || !win->toplevel) return AG_UNSUPPORTED;
+    clear_frame_callback(win);
     xdg_toplevel_set_minimized(win->toplevel);
     return 0;
 }
@@ -1179,11 +1277,13 @@ static int show_wayland(struct ag_window *w, bool visible)
     struct wayland_window *win = state(w);
     if (w->visible == visible) return 0;
     if (visible) {
+        clear_frame_callback(win);
+        w->bypass_pacing = true;
         int rc = map_window(win);
         if (rc < 0) return rc;
         w->visible = true;
         if (w->pixels) win->pending_frame = true;
-        ag_emit(w, AG_REDRAW, 0, 0);
+        ag_window_damage_all(w);
     } else {
         unmap(win);
         w->visible = false;
@@ -1958,7 +2058,8 @@ static int pump_wayland(int64_t timeout)
             asynchronous_error = 0;
             return rc;
         }
-        if (ag_events_pending()) return 0;
+        int64_t pace = ag_next_pace_wait_ms();
+        if (pace == 0) return 0;
         int64_t now = ag_linux_ms();
         if (repeat_at && repeat_rate > 0 && repeat_at <= now) {
             emit_key(repeat_key, AG_KEY_REPEAT);
@@ -1968,6 +2069,7 @@ static int pump_wayland(int64_t timeout)
         int64_t remaining = timeout < 0 ? -1 : timeout - (now - start);
         if (timeout > 0 && remaining <= 0) return 0;
         if (repeat_at && (remaining < 0 || repeat_at - now < remaining)) remaining = repeat_at - now;
+        if (pace > 0 && (remaining < 0 || pace < remaining)) remaining = pace;
         if (wl_display_prepare_read(display) != 0) continue;
         struct pollfd fd = { .fd = wl_display_get_fd(display), .events = POLLIN };
         if (wl_display_flush(display) < 0) {
@@ -1985,7 +2087,11 @@ static int pump_wayland(int64_t timeout)
         }
         if (rc < 0 && errno == EINTR) continue;
         if (rc < 0 || (fd.revents & (POLLERR | POLLHUP | POLLNVAL))) return AG_IO;
-        if (timeout == 0 && !(fd.revents & POLLIN)) return 0;
+        if (rc == 0) {
+            if (ag_next_pace_wait_ms() == 0) return 0;
+            if (timeout == 0 && !(fd.revents & POLLIN)) return 0;
+            if (timeout > 0 && ag_linux_ms() - start >= timeout) return 0;
+        }
     }
 }
 
@@ -2086,5 +2192,7 @@ const struct ag_backend ag_wayland = {
     .clipboard_read_png = clipboard_read_png_wayland,
     .clipboard_write_png = clipboard_write_png_wayland,
     .monitors = monitors_wayland,
-    .export_handle = export_handle_wayland
+    .export_handle = export_handle_wayland,
+    .before_present = before_present_wayland,
+    .redraw_wait_us = redraw_wait_us_wayland
 };

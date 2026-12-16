@@ -818,6 +818,7 @@ pub fn handle_view_event<M>(runtime: mut Runtime<M>, id: window.WindowId, curren
             if target.value == id.value and (runtime.size.w != size.w or runtime.size.h != size.h) {
                 runtime.size = size
                 rebuild<M>(runtime)?
+                return Ok(Reaction<M> { redraw: true })
             }
         }
         event.Event.Window(event.WindowEvent.RedrawRequested(target)) => {

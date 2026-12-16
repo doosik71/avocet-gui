@@ -1,8 +1,15 @@
 #include "backend.h"
 #include "render/renderer.h"
+#include <limits.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
+#include <time.h>
+#endif
 
 struct event_node {
     struct ag_event value;
@@ -18,14 +25,64 @@ static struct event_node *head, *tail;
 static struct event_node *delivered;
 static bool event_allocation_failed;
 static bool event_run_active;
+static bool resize_awaiting_present;
 static uint32_t *offscreen_frame;
 static size_t offscreen_count;
 static struct ag_monitor *cached_monitors;
 static int32_t cached_monitor_count;
 
+int64_t ag_monotonic_us(void)
+{
+#ifdef _WIN32
+    static LARGE_INTEGER freq;
+    LARGE_INTEGER counter;
+    if (!freq.QuadPart) QueryPerformanceFrequency(&freq);
+    if (freq.QuadPart && QueryPerformanceCounter(&counter)) {
+        return (int64_t)((counter.QuadPart * 1000000LL) / freq.QuadPart);
+    }
+    return (int64_t)GetTickCount64() * 1000LL;
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000LL + (int64_t)(ts.tv_nsec / 1000LL);
+#endif
+}
+
+static int64_t window_pace_wait_us(struct ag_window *w, int64_t now_us)
+{
+    if (!w || w->bypass_pacing || !backend || !backend->redraw_wait_us) return 0;
+    return backend->redraw_wait_us(w, now_us);
+}
+
+static bool has_ready_window_work(int64_t now_us, int64_t *min_wait_us_out)
+{
+    int64_t min_wait = -1;
+    bool ready = false;
+    for (struct ag_window *w = windows; w; w = w->next) {
+        if (!w->needs_resize_event && !w->needs_redraw) continue;
+        int64_t wait_us = window_pace_wait_us(w, now_us);
+        if (wait_us <= 0) {
+            ready = true;
+            break;
+        }
+        if (min_wait < 0 || wait_us < min_wait) min_wait = wait_us;
+    }
+    if (min_wait_us_out) *min_wait_us_out = ready ? 0 : min_wait;
+    return ready;
+}
+
 bool ag_events_pending(void)
 {
-    return head || event_allocation_failed;
+    return head || event_allocation_failed || has_ready_window_work(ag_monotonic_us(), NULL);
+}
+
+int64_t ag_next_pace_wait_ms(void)
+{
+    if (head || event_allocation_failed) return 0;
+    int64_t wait_us = -1;
+    if (has_ready_window_work(ag_monotonic_us(), &wait_us)) return 0;
+    if (wait_us < 0) return -1;
+    return (wait_us + 999) / 1000;
 }
 
 static bool connect_display(void)
@@ -74,12 +131,88 @@ bool ag_window_has_modal_child(int64_t id)
     return ag_window_modal_child(id) != NULL;
 }
 
+void ag_window_clear_damage(struct ag_window *w)
+{
+    if (!w) return;
+    w->has_damage = false;
+    w->damage_x = w->damage_y = w->damage_w = w->damage_h = 0;
+}
+
+void ag_window_clamp_damage(struct ag_window *w)
+{
+    if (!w || !w->has_damage) return;
+    int32_t max_w = ag_pixels(w->width, w->scale);
+    int32_t max_h = ag_pixels(w->height, w->scale);
+    int32_t x0 = w->damage_x < 0 ? 0 : w->damage_x;
+    int32_t y0 = w->damage_y < 0 ? 0 : w->damage_y;
+    int32_t x1 = w->damage_x + w->damage_w;
+    int32_t y1 = w->damage_y + w->damage_h;
+    if (x1 > max_w) x1 = max_w;
+    if (y1 > max_h) y1 = max_h;
+    if (x1 <= x0 || y1 <= y0) {
+        ag_window_clear_damage(w);
+        return;
+    }
+    w->damage_x = x0;
+    w->damage_y = y0;
+    w->damage_w = x1 - x0;
+    w->damage_h = y1 - y0;
+}
+
+void ag_window_add_damage(struct ag_window *w, int32_t x, int32_t y, int32_t width, int32_t height)
+{
+    if (!w || width <= 0 || height <= 0) return;
+    int32_t max_w = ag_pixels(w->width, w->scale);
+    int32_t max_h = ag_pixels(w->height, w->scale);
+    int64_t rx0 = x < 0 ? 0 : (int64_t)x;
+    int64_t ry0 = y < 0 ? 0 : (int64_t)y;
+    int64_t rx1 = (int64_t)x + (int64_t)width;
+    int64_t ry1 = (int64_t)y + (int64_t)height;
+    if (rx1 > max_w) rx1 = max_w;
+    if (ry1 > max_h) ry1 = max_h;
+    if (rx1 <= rx0 || ry1 <= ry0) return;
+
+    int32_t x0 = (int32_t)rx0, y0 = (int32_t)ry0, x1 = (int32_t)rx1, y1 = (int32_t)ry1;
+    if (w->has_damage) {
+        int32_t ox1 = w->damage_x + w->damage_w;
+        int32_t oy1 = w->damage_y + w->damage_h;
+        if (w->damage_x < x0) x0 = w->damage_x;
+        if (w->damage_y < y0) y0 = w->damage_y;
+        if (ox1 > x1) x1 = ox1;
+        if (oy1 > y1) y1 = oy1;
+    }
+    w->damage_x = x0;
+    w->damage_y = y0;
+    w->damage_w = x1 - x0;
+    w->damage_h = y1 - y0;
+    w->has_damage = true;
+    w->needs_redraw = true;
+}
+
+void ag_window_add_damage_logical(struct ag_window *w, float x, float y, float width, float height)
+{
+    if (!w || !isfinite(x) || !isfinite(y) || !isfinite(width) || !isfinite(height) || width <= 0.0f || height <= 0.0f)
+        return;
+    float s = w->scale > 0.0f ? w->scale : 1.0f;
+    int32_t x0 = (int32_t)floorf(x * s);
+    int32_t y0 = (int32_t)floorf(y * s);
+    int32_t x1 = (int32_t)ceilf((x + width) * s);
+    int32_t y1 = (int32_t)ceilf((y + height) * s);
+    ag_window_add_damage(w, x0, y0, x1 - x0, y1 - y0);
+}
+
+void ag_window_damage_all(struct ag_window *w)
+{
+    if (!w) return;
+    ag_window_add_damage(w, 0, 0, ag_pixels(w->width, w->scale), ag_pixels(w->height, w->scale));
+}
+
 void ag_request_modal_attention(struct ag_window *modal)
 {
     if (!modal) return;
     modal->attention_pending = true;
     ag_renderer_invalidate_window(modal->id);
-    ag_emit(modal, AG_REDRAW, 0, 0);
+    ag_window_damage_all(modal);
 }
 
 void ag_free_monitors(struct ag_monitor *list, int32_t count)
@@ -137,7 +270,7 @@ int32_t ag_request_redraw(int64_t id)
 {
     struct ag_window *w = find_window(id);
     if (!w) return AG_CLOSED;
-    ag_emit(w, AG_REDRAW, 0, 0);
+    ag_window_damage_all(w);
     return 0;
 }
 
@@ -200,6 +333,10 @@ void ag_input(struct ag_window *w, int kind, int action, int code, int modifiers
 
 void ag_emit(struct ag_window *w, int kind, float x, float y)
 {
+    if (w && kind == AG_REDRAW) {
+        ag_window_damage_all(w);
+        return;
+    }
     ag_input(w, kind, 0, 0, 0, 0, x, y, 0, 0);
 }
 
@@ -216,8 +353,9 @@ void ag_resize(struct ag_window *w, float width, float height)
     if (width == w->width && height == w->height) return;
     w->width = width;
     w->height = height;
-    ag_emit(w, AG_RESIZED, width, height);
-    ag_emit(w, AG_REDRAW, 0, 0);
+    w->needs_resize_event = true;
+    ag_window_clamp_damage(w);
+    ag_window_damage_all(w);
 }
 
 void ag_scale(struct ag_window *w, float scale)
@@ -225,7 +363,8 @@ void ag_scale(struct ag_window *w, float scale)
     if (scale == w->scale) return;
     w->scale = scale;
     ag_emit(w, AG_SCALE, scale, 0);
-    ag_emit(w, AG_REDRAW, 0, 0);
+    ag_window_clamp_damage(w);
+    ag_window_damage_all(w);
 }
 
 void ag_focus(struct ag_window *w, bool focused)
@@ -281,9 +420,9 @@ int64_t ag_add_child_window(int64_t parent_id, int32_t modal, const char *title,
     windows = w;
     ag_a11y_window_opened(w, title);
     ag_emit(w, AG_OPENED, 0, 0);
-    ag_emit(w, AG_RESIZED, w->width, w->height);
+    w->needs_resize_event = true;
     if (w->focused) ag_emit(w, AG_FOCUSED, 0, 0);
-    if (w->visible) ag_emit(w, AG_REDRAW, 0, 0);
+    if (w->visible) ag_window_damage_all(w);
     return w->id;
 }
 
@@ -375,31 +514,88 @@ float ag_scale_factor(int64_t id)
     return w ? w->scale : AG_CLOSED;
 }
 
+static struct ag_event take_ready_window_event(int64_t now_us)
+{
+    /* Flush deferred geometry changes before redraws so layout always precedes paint. */
+    for (struct ag_window *w = windows; w; w = w->next) {
+        if (w->needs_resize_event && window_pace_wait_us(w, now_us) <= 0) {
+            w->needs_resize_event = false;
+            resize_awaiting_present = true;
+            return (struct ag_event){ .window = w->id, .kind = AG_RESIZED, .x = w->width, .y = w->height };
+        }
+    }
+    for (struct ag_window *w = windows; w; w = w->next) {
+        if (w->needs_redraw && window_pace_wait_us(w, now_us) <= 0) {
+            w->needs_redraw = false;
+            return (struct ag_event){ .window = w->id, .kind = AG_REDRAW };
+        }
+    }
+    return (struct ag_event){ 0 };
+}
+
 static struct ag_event next_event(int64_t timeout_ms)
 {
     free(delivered);
     delivered = NULL;
     ag_a11y_pump();
-    if (!head && !event_allocation_failed) {
+    int64_t deadline_us = -1;
+    if (timeout_ms > 0) {
+        int64_t start_us = ag_monotonic_us();
+        deadline_us = (timeout_ms > (INT64_MAX - start_us) / 1000) ? INT64_MAX : start_us + timeout_ms * 1000;
+    }
+    for (;;) {
+        if (head) {
+            struct event_node *node = head;
+            struct ag_event result = node->value;
+            head = node->next;
+            if (!head) tail = NULL;
+            if (node->length) delivered = node;
+            else free(node);
+            return result;
+        }
+        if (event_allocation_failed) {
+            event_allocation_failed = false;
+            return (struct ag_event){ .kind = AG_UNAVAILABLE };
+        }
+        int64_t now_us = ag_monotonic_us();
+        int64_t pace_wait_us = -1;
+        if (has_ready_window_work(now_us, &pace_wait_us)) {
+            return take_ready_window_event(now_us);
+        }
+        if (timeout_ms == 0 && resize_awaiting_present) return (struct ag_event){ 0 };
         if (!connect_display()) return (struct ag_event){ .kind = AG_UNAVAILABLE };
-        int rc = backend->pump(timeout_ms);
+        if (timeout_ms != 0) resize_awaiting_present = false;
+
+        int64_t pump_ms = timeout_ms;
+        if (timeout_ms > 0) {
+            int64_t rem_us = deadline_us - now_us;
+            if (rem_us <= 0) return (struct ag_event){ 0 };
+            pump_ms = (rem_us + 999) / 1000;
+        }
+        if (pace_wait_us > 0) {
+            int64_t pace_ms = (pace_wait_us + 999) / 1000;
+            if (timeout_ms == 0) {
+                pump_ms = 0;
+            } else if (pump_ms < 0 || pace_ms < pump_ms) {
+                pump_ms = pace_ms;
+            }
+        }
+        int rc = backend->pump(pump_ms);
         if (rc < 0) return (struct ag_event){ .kind = rc };
         ag_a11y_pump();
+        if (timeout_ms == 0) {
+            if (head) continue;
+            if (event_allocation_failed) continue;
+            now_us = ag_monotonic_us();
+            if (has_ready_window_work(now_us, NULL)) return take_ready_window_event(now_us);
+            return (struct ag_event){ 0 };
+        }
+        if (timeout_ms > 0 && !head && !event_allocation_failed) {
+            now_us = ag_monotonic_us();
+            if (has_ready_window_work(now_us, NULL)) return take_ready_window_event(now_us);
+            if (now_us >= deadline_us) return (struct ag_event){ 0 };
+        }
     }
-    if (head) {
-        struct event_node *node = head;
-        struct ag_event result = node->value;
-        head = node->next;
-        if (!head) tail = NULL;
-        if (node->length) delivered = node;
-        else free(node);
-        return result;
-    }
-    if (event_allocation_failed) {
-        event_allocation_failed = false;
-        return (struct ag_event){ .kind = AG_UNAVAILABLE };
-    }
-    return (struct ag_event){ 0 };
 }
 
 const char *ag_event_data(int64_t offset)
@@ -541,9 +737,19 @@ int32_t ag_end_frame(int64_t id)
         ag_renderer_cancel(id);
         return 0;
     }
+    if (w->visible && backend && backend->before_present) backend->before_present(w);
+    ag_window_clamp_damage(w);
+    bool has_damage = w->has_damage;
+    int32_t dx = w->damage_x, dy = w->damage_y, dw = w->damage_w, dh = w->damage_h;
     bool gpu_presented = false;
-    int rc = ag_renderer_end_window(id, w->visible, &gpu_presented);
+    int rc = ag_renderer_end_window(id, w->visible, has_damage, dx, dy, dw, dh, &gpu_presented);
     if (rc < 0) return rc;
+    w->needs_redraw = false;
+    w->presented_once = true;
+    w->bypass_pacing = false;
+    w->last_present_us = ag_monotonic_us();
+    ag_window_clear_damage(w);
+    resize_awaiting_present = false;
     if (gpu_presented) {
         w->gpu_presented = true;
         return 0;

@@ -22,7 +22,10 @@ bool ag_renderer_is_gpu(void);
 void ag_renderer_destroy_window(int64_t window);
 void ag_renderer_invalidate_window(int64_t window);
 int32_t ag_renderer_end_offscreen(uint8_t *rgba_out, int64_t byte_count);
-int32_t ag_renderer_end_window(int64_t window, bool visible, bool *gpu_presented_out);
+int32_t ag_renderer_end_window(int64_t window, bool visible,
+                               bool has_damage, int32_t damage_x, int32_t damage_y,
+                               int32_t damage_w, int32_t damage_h,
+                               bool *gpu_presented_out);
 int32_t ag_renderer_copy_fill_to_stroke(int64_t window);
 int32_t ag_renderer_set_solid_fill(int64_t window, float r, float g, float b, float a);
 int32_t ag_renderer_set_linear_fill(int64_t window, float x0, float y0, float x1, float y1,
