@@ -1,6 +1,7 @@
 #ifndef AVOGUI_RENDERER_H
 #define AVOGUI_RENDERER_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -8,10 +9,19 @@
 extern "C" {
 #endif
 
+int32_t ag_renderer_begin_window(int64_t window, void *native_display, uintptr_t native_handle,
+                                 int32_t surface_kind, uint32_t *cpu_pixels,
+                                 int width, int height, float scale, bool *uses_gpu_out);
 int32_t ag_renderer_begin(int64_t window, uint32_t *pixels, int width, int height, float scale);
 int32_t ag_renderer_fill_rect(int64_t window, float x, float y, float width, float height,
                               float r, float g, float b, float a);
 int32_t ag_renderer_fill_rect_current(int64_t window, float x, float y, float width, float height);
+int32_t ag_renderer_fill_rects_batch(int64_t window, const float *rects, int64_t count);
+const char *ag_renderer_name(void);
+bool ag_renderer_is_gpu(void);
+void ag_renderer_destroy_window(int64_t window);
+int32_t ag_renderer_end_offscreen(uint8_t *rgba_out, int64_t byte_count);
+int32_t ag_renderer_end_window(int64_t window, bool visible, bool *gpu_presented_out);
 int32_t ag_renderer_copy_fill_to_stroke(int64_t window);
 int32_t ag_renderer_set_solid_fill(int64_t window, float r, float g, float b, float a);
 int32_t ag_renderer_set_linear_fill(int64_t window, float x0, float y0, float x1, float y1,

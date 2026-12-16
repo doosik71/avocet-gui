@@ -360,6 +360,9 @@ static int open_x11(struct ag_window *w, const char *title)
     }
     x->next = windows;
     windows = x;
+    w->native_display = display;
+    w->native_handle = (uintptr_t)x->handle;
+    w->surface_kind = 3;
     if (w->visible) XMapWindow(display, x->handle);
     XFlush(display);
     return 0;
@@ -758,7 +761,8 @@ static void dispatch(XEvent *event)
     }
     case Expose:
         if (event->xexpose.count == 0) {
-            if (w->pixels) present_x11(w);
+            if (w->gpu_presented) ag_emit(w, AG_REDRAW, 0, 0);
+            else if (w->pixels) present_x11(w);
             else ag_emit(w, AG_REDRAW, 0, 0);
         }
         break;

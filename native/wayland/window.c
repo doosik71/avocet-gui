@@ -1,4 +1,5 @@
 #include "backend.h"
+#include "render/renderer.h"
 #include "fractional-scale-client-protocol.h"
 #include "pointer-gestures-client-protocol.h"
 #include "text-input-v3-client-protocol.h"
@@ -892,6 +893,9 @@ static void unmap(struct wayland_window *win)
         }
     }
     while (win->frames) release_frame(win->frames);
+    ag_renderer_destroy_window(win->owner->id);
+    win->owner->native_handle = 0;
+    win->owner->gpu_presented = false;
     if (win->decoration) zxdg_toplevel_decoration_v1_destroy(win->decoration);
     if (win->fractional) wp_fractional_scale_v1_destroy(win->fractional);
     if (win->viewport) wp_viewport_destroy(win->viewport);
@@ -913,6 +917,9 @@ static int map_window(struct wayland_window *win)
 {
     win->surface = wl_compositor_create_surface(compositor);
     if (!win->surface) goto failed;
+    win->owner->native_display = display;
+    win->owner->native_handle = (uintptr_t)win->surface;
+    win->owner->surface_kind = 2;
     wl_surface_add_listener(win->surface, &surface_listener, win);
     win->shell_surface = xdg_wm_base_get_xdg_surface(shell, win->surface);
     if (!win->shell_surface) goto failed;

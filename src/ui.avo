@@ -1133,6 +1133,7 @@ struct ScrollTarget {
 
 struct Measured<M> {
     node: Node<M>
+    target: str
     size: geom.Size
     children: [Measured<M>]
 }
@@ -1270,9 +1271,12 @@ fn same_metrics(a: [text_model.Span], b: [text_model.Span]) -> bool {
     while index < i64(a.len) {
         let left = a[index]
         let right = b[index]
+        if left.content != right.content {
+            return false
+        }
         let style = left.style
         let other = right.style
-        if left.content != right.content or style.size != other.size or style.italic != other.italic or (style.family ?? "") != (other.family ?? "") or font_id(style.font) != font_id(other.font) or style.line_height == none != (other.line_height == none) or (style.line_height ?? 0.0) != (other.line_height ?? 0.0) or not same_weight(style.weight, other.weight) or not same_direction(style.direction, other.direction) {
+        if style.size != other.size or style.italic != other.italic or (style.family ?? "") != (other.family ?? "") or font_id(style.font) != font_id(other.font) or style.line_height == none != (other.line_height == none) or (style.line_height ?? 0.0) != (other.line_height ?? 0.0) or not same_weight(style.weight, other.weight) or not same_direction(style.direction, other.direction) {
             return false
         }
         index += 1
@@ -1318,6 +1322,9 @@ fn measure_text(spans: [text_model.Span], wrap: bool, width: f32, target: str, k
 }
 
 fn styled_spans(spans: [text_model.Span], family: str?, foreground: color.Color?) -> [text_model.Span] {
+    if family == none and foreground == none {
+        return spans
+    }
     let mut styled: [text_model.Span] = []
     for span in spans {
         let mut next = span
@@ -1526,21 +1533,35 @@ fn natural_size<M>(flow: Flow, children: [Measured<M>], available: geom.Size) ->
 fn measure<M>(node: Node<M>, available: geom.Size, theme: style.Theme, path: str, history: mut Measurements) -> Result<Measured<M>, error.GuiError> {
     let mut children: [Measured<M>] = []
     if not node.box.visible {
-        return Ok(Measured<M> { node: node, size: geom.Size {}, children: children })
+        return Ok(Measured<M> { node: node, target: "", size: geom.Size {}, children: children })
     }
     let outer = geom.Rect { w: preferred(node.box.width, available.w), h: preferred(node.box.height, available.h) }
-    let area = size_of(geom.inset(geom.inset(outer, node.box.margin), node.box.padding))
-    let mut index: i64 = 0
-    for child in node.children {
-        children.push(measure<M>(child, area, theme, "{path}/{index}", history)?)
-        index += 1
-    }
-    let own = intrinsic(node.visual, area, theme, identity(node.box.key, path), node.box.key != none, history)?
-    let content = natural_size<M>(node.flow, children, area)
     let edges = node.box.padding
     let margin = node.box.margin
+    let area = geom.Size { w: maximum(0.0, outer.w - margin.left - margin.right - edges.left - edges.right), h: maximum(0.0, outer.h - margin.top - margin.bottom - edges.top - edges.bottom) }
+    let keyed = node.box.key != none
+    let target = match node.box.key {
+        Some(key) => key
+        none => path
+    }
+    let mut index: i64 = 0
+    for child in node.children {
+        let child_path = if child.box.key != none {
+            ""
+        } else {
+            "{path}/{index}"
+        }
+        children.push(measure<M>(child, area, theme, child_path, history)?)
+        index += 1
+    }
+    let own = intrinsic(node.visual, area, theme, target, keyed, history)?
+    let content = if children.len == 0 {
+        geom.Size {}
+    } else {
+        natural_size<M>(node.flow, children, area)
+    }
     let size = geom.Size { w: preferred(node.box.width, maximum(own.w, content.w) + edges.left + edges.right) + margin.left + margin.right, h: preferred(node.box.height, maximum(own.h, content.h) + edges.top + edges.bottom) + margin.top + margin.bottom }
-    return Ok(Measured<M> { node: node, size: size, children: children })
+    return Ok(Measured<M> { node: node, target: target, size: size, children: children })
 }
 
 fn identity(key: str?, path: str) -> str {
@@ -1889,7 +1910,7 @@ fn stored_offset(offsets: [ScrollOffset], target: str, limit: f32) -> f32 {
     return 0.0
 }
 
-fn visit<M>(item: Measured<M>, allocation: geom.Rect, clip: geom.Rect, path: str, enabled: bool, scene: mut gfx.Scene, hits: mut HitLayout<M>, options: FrameOptions) -> Result<(), error.GuiError> {
+fn visit<M>(item: Measured<M>, allocation: geom.Rect, clip: geom.Rect, is_root: bool, enabled: bool, scene: mut gfx.Scene, hits: mut HitLayout<M>, options: FrameOptions) -> Result<(), error.GuiError> {
     let node = item.node
     if not node.box.visible {
         return Ok(())
@@ -1898,7 +1919,11 @@ fn visit<M>(item: Measured<M>, allocation: geom.Rect, clip: geom.Rect, path: str
     let hit = geom.intersection(bounds, clip) ?? return Ok(())
     let area = geom.inset(bounds, node.box.padding)
     let active = enabled and node.box.enabled
-    let target = identity(node.box.key, path)
+    let target = if node.box.key != none {
+        identity(node.box.key, "")
+    } else {
+        item.target
+    }
     if node.box.key != none or actionable<M>(node.action) {
         hits.targets.push(Target<M> { identity: target, key: node.box.key, bounds: bounds, info: HitInfo { bounds: hit, label: label_for(node.box, node.visual), enabled: active }, action: node.action })
     }
@@ -1959,7 +1984,7 @@ fn visit<M>(item: Measured<M>, allocation: geom.Rect, clip: geom.Rect, path: str
             let offset = stored_offset(options.offsets, target, limit)
             hits.scrolls.push(ScrollTarget { identity: target, bounds: visible, axis: axis, offset: offset, limit: limit })
             gfx.push_clip(scene, visible)
-            visit<M>(child, along(area, axis, 0.0 - offset, 0.0, length, depth), visible, "{path}/0", active, scene, hits, options)?
+            visit<M>(child, along(area, axis, 0.0 - offset, 0.0, length, depth), visible, false, active, scene, hits, options)?
             if show_bar and limit > 0.0 {
                 let thumb = maximum(8.0, viewport * viewport / length)
                 let position = (viewport - thumb) * offset / limit
@@ -1972,11 +1997,14 @@ fn visit<M>(item: Measured<M>, allocation: geom.Rect, clip: geom.Rect, path: str
     let mut index: i64 = 0
     let first = hits.targets.len
     for child in item.children {
-        visit<M>(child, rectangles[index], clip, "{path}/{index}", active, scene, hits, options)?
+        let rect = rectangles[index]
+        if rect.x < clip.x + clip.w and rect.x + rect.w > clip.x and rect.y < clip.y + clip.h and rect.y + rect.h > clip.y {
+            visit<M>(child, rect, clip, false, active, scene, hits, options)?
+        }
         index += 1
     }
     if active and node.bindings.len > 0 {
-        hits.shortcuts.push(Shortcut<M> { bindings: node.bindings, start: first, end: hits.targets.len, root: path == "path:0" })
+        hits.shortcuts.push(Shortcut<M> { bindings: node.bindings, start: first, end: hits.targets.len, root: is_root })
     }
     if active {
         match node.scope {
@@ -2005,7 +2033,7 @@ pub fn compose_again<M>(node: Node<M>, size: geom.Size, theme: style.Theme, focu
     let mut hits = HitLayout<M> { targets: [], scrolls: [], shortcuts: [], editors: [], scopes: [], drags: [], drops: [] }
     paint_rect(scene, bounds, 0.0, theme.palette.background)
     let area = aligned<M>(measured, bounds, layout.Align.Stretch, layout.Align.Stretch)
-    visit<M>(measured, area, bounds, "path:0", true, scene, hits, FrameOptions { theme: theme, focus: focus, offsets: offsets })?
+    visit<M>(measured, area, bounds, true, true, scene, hits, FrameOptions { theme: theme, focus: focus, offsets: offsets })?
     return Ok(Frame<M> { scene: scene, text_measurements: history.computed, layout: hits, measurements: history.current })
 }
 

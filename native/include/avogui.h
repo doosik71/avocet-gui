@@ -166,6 +166,8 @@ int32_t ag_fill_rect(int64_t id, float x, float y, float width, float height,
                      float r, float g, float b, float a);
 int32_t ag_renderer_set_solid_fill(int64_t window, float r, float g, float b, float a);
 int32_t ag_renderer_fill_rect_current(int64_t window, float x, float y, float width, float height);
+int32_t ag_renderer_fill_rects_batch(int64_t window, const float *rects, int64_t count);
+const char *ag_renderer_name(void);
 int32_t ag_renderer_copy_fill_to_stroke(int64_t window);
 int32_t ag_renderer_set_linear_fill(int64_t window, float x0, float y0, float x1, float y1,
                                     const float *stops, int64_t stop_count);

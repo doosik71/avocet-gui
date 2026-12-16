@@ -141,6 +141,71 @@ int main(void)
     check(memcmp(sample_rgba, decoded_rgba, sizeof sample_rgba) == 0, "PNG roundtrip pixels mismatch");
     free(png_bytes);
 
+    /* M6 renderer selection and CPU-vs-D3D11 pixel parity test */
+    SetEnvironmentVariableA("AVOCET_GUI_RENDERER", "cpu");
+    check(strcmp(ag_renderer_name(), "cpu") == 0, "AVOCET_GUI_RENDERER=cpu did not select cpu");
+    SetEnvironmentVariableA("AVOCET_GUI_RENDERER", "gpu");
+    const char *gpu_name = ag_renderer_name();
+    check(strcmp(gpu_name, "d3d11") == 0 || strcmp(gpu_name, "d3d11-warp") == 0,
+          "AVOCET_GUI_RENDERER=gpu did not select d3d11");
+
+    const int32_t rw = 256, rh = 192;
+    const int64_t rbytes = (int64_t)rw * rh * 4;
+    uint8_t *cpu_img = malloc((size_t)rbytes);
+    uint8_t *gpu_img = malloc((size_t)rbytes);
+    check(cpu_img && gpu_img, "could not allocate parity framebuffers");
+    for (int pass = 0; pass < 2; ++pass) {
+        SetEnvironmentVariableA("AVOCET_GUI_RENDERER", pass == 0 ? "cpu" : "gpu");
+        check(ag_begin_offscreen(rw, rh) == 0, "begin offscreen parity frame failed");
+        const float batch[] = {
+            0.0f, 0.0f, 256.0f, 192.0f, 0.0f, 0.95f, 0.96f, 0.98f, 1.0f,
+            16.0f, 16.0f, 100.0f, 52.0f, 10.0f, 0.14f, 0.42f, 0.80f, 1.0f,
+        };
+        check(ag_renderer_fill_rects_batch(-1, batch, 2) == 0, "batched rects failed");
+        const float stops[] = { 0.0f, 0.95f, 0.35f, 0.25f, 1.0f, 1.0f, 0.20f, 0.45f, 0.95f, 1.0f };
+        check(ag_renderer_set_linear_fill(-1, 132.0f, 16.0f, 240.0f, 68.0f, stops, 2) == 0, "linear fill failed");
+        check(ag_renderer_fill_rounded_rect(-1, 132.0f, 16.0f, 108.0f, 52.0f, 8.0f) == 0, "grad rounded rect failed");
+        check(ag_renderer_push_clip(-1, 16.0f, 84.0f, 224.0f, 92.0f) == 0, "push clip failed");
+        check(ag_renderer_push_layer(-1, 0.5f) == 0, "push layer failed");
+        check(ag_renderer_fill_rect(-1, 24.0f, 92.0f, 80.0f, 60.0f, 0.90f, 0.15f, 0.20f, 1.0f) == 0, "layer rect 1");
+        check(ag_renderer_fill_rect(-1, 64.0f, 112.0f, 80.0f, 56.0f, 0.15f, 0.30f, 0.92f, 1.0f) == 0, "layer rect 2");
+        check(ag_renderer_pop_layer(-1) == 0, "pop layer failed");
+        check(ag_renderer_draw_image(-1, 2, 2, sample_rgba, sizeof sample_rgba, 176.0f, 104.0f, 48.0f, 48.0f) == 0,
+              "draw image failed");
+        check(ag_renderer_pop_clip(-1) == 0, "pop clip failed");
+        check(ag_end_offscreen(pass == 0 ? cpu_img : gpu_img, rbytes) == 0, "end offscreen parity frame failed");
+    }
+    int max_diff = 0;
+    int64_t diff_pixels = 0;
+    double sum_diff = 0.0;
+    for (int64_t i = 0; i < rbytes; i += 4) {
+        int pd = 0;
+        for (int c = 0; c < 3; ++c) {
+            int d = abs((int)cpu_img[i + c] - (int)gpu_img[i + c]);
+            if (d > pd) pd = d;
+            sum_diff += d;
+        }
+        if (pd > max_diff) max_diff = pd;
+        if (pd > 4) ++diff_pixels;
+    }
+    double mean_diff = sum_diff / ((double)rw * rh * 3.0);
+    printf("CPU vs %s parity: mean_abs_diff=%.3f/255, max_diff=%d/255, edge_pixels>4=%lld/%d\n",
+           gpu_name, mean_diff, max_diff, (long long)diff_pixels, rw * rh);
+    /* Interior pixels match within 1-2/255; small AA edge differences occur only on rounded-rect corners. */
+    check(mean_diff < 1.0 && diff_pixels < (int64_t)(rw * rh) / 50, "CPU and D3D11 GPU images diverged beyond tolerance");
+    free(cpu_img);
+    free(gpu_img);
+
+    /* Also exercise direct GPU window presentation + identical-frame skip */
+    SetEnvironmentVariableA("AVOCET_GUI_RENDERER", "gpu");
+    check(ag_begin_frame(id) == 0, "GPU begin_frame failed");
+    check(ag_fill_rect(id, 0.0f, 0.0f, 200.0f, 150.0f, 0.2f, 0.4f, 0.7f, 1.0f) == 0, "GPU fill_rect failed");
+    check(ag_end_frame(id) == 0, "GPU end_frame failed");
+    check(ag_begin_frame(id) == 0, "GPU second begin_frame failed");
+    check(ag_fill_rect(id, 0.0f, 0.0f, 200.0f, 150.0f, 0.2f, 0.4f, 0.7f, 1.0f) == 0, "GPU second fill_rect failed");
+    check(ag_end_frame(id) == 0, "GPU second end_frame failed");
+    SetEnvironmentVariableA("AVOCET_GUI_RENDERER", NULL);
+
     check(ag_begin_event_run() == 0, "could not start a second run");
     resized = CreateEventW(NULL, TRUE, FALSE, NULL);
     check(resized != NULL, "could not create the resize signal");

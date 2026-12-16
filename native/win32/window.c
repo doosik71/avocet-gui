@@ -129,7 +129,9 @@ static void paint(struct ag_window *w, HWND hwnd)
 {
     PAINTSTRUCT paint_info;
     HDC dc = BeginPaint(hwnd, &paint_info);
-    if (w->pixels) {
+    if (w->gpu_presented) {
+        /* GPU swapchain owns client-area presentation; avoid overwriting it with GDI. */
+    } else if (w->pixels) {
         RECT rect;
         GetClientRect(hwnd, &rect);
         BITMAPINFO bitmap = { 0 };
@@ -605,6 +607,9 @@ static int open_win32(struct ag_window *w, const char *title)
     int rc = handle ? size_win32(w, w->width, w->height) : AG_UNAVAILABLE;
     if (rc == 0 && fullscreen) rc = fullscreen_win32(w, true);
     if (rc == 0) {
+        w->native_display = NULL;
+        w->native_handle = (uintptr_t)handle;
+        w->surface_kind = 1;
         DragAcceptFiles(handle, TRUE);
         if (w->visible) ShowWindow(handle, SW_SHOW);
         w->focused = GetFocus() == handle;

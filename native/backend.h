@@ -9,6 +9,10 @@ struct ag_window {
     int64_t id;
     struct ag_window *next;
     void *platform;
+    void *native_display;
+    uintptr_t native_handle;
+    int32_t surface_kind;
+    bool gpu_presented;
     float width, height, scale;
     float min_width, min_height, max_width, max_height;
     bool resizable, decorations, visible, fullscreen, focused;

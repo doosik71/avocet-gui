@@ -1,0 +1,257 @@
+use gui
+use gui.cmd
+use gui.color
+use gui.error
+use gui.event
+use gui.geom
+use gui.gfx
+use gui.image
+use gui.layout
+use gui.style
+use gui.testing
+use gui.text
+use gui.ui
+use gui.window
+use std.env
+use std.io
+use std.time
+
+enum Message {
+    Mutate
+    ToggleTheme
+}
+
+struct Model {
+    tick: i64 = 0
+    dark: bool = false
+    last_frame_ms: f64 = 0.0
+    keys: [str] = []
+    labels: [str] = []
+}
+
+fn initial_model(count: i64) -> Model {
+    let mut keys: [str] = []
+    let mut labels: [str] = []
+    let mut index: i64 = 0
+    while index < count {
+        keys.push("row-{index}")
+        labels.push("Item {index} · cached row")
+        index += 1
+    }
+    return Model { keys: keys, labels: labels }
+}
+
+fn many_rows(state: Model) -> ui.Node<Message> {
+    let mut rows: [ui.Node<Message>] = []
+    let mut index: i64 = 0
+    let count = i64(state.labels.len)
+    while index < count {
+        let label = if index == 0 {
+            "Item 0 · updated #{state.tick}"
+        } else {
+            state.labels[index]
+        }
+        rows.push(ui.text<Message>(label, ui.Text { key: Some(state.keys[index]) }))
+        index += 1
+    }
+    return ui.scroll<Message>(ui.column<Message>(rows, ui.Column { gap: 2.0 }), ui.Scroll { key: Some("rows"), height: layout.Length.Fill(1.0) })
+}
+
+fn view(state: Model) -> ui.Node<Message> {
+    let header = ui.row<Message>([ui.text<Message>("M6 GPU & Performance (1,000 nodes)", ui.Text { width: layout.Length.Fill(1.0), size: 22.0 }), ui.button<Message>("Mutate 1 node (Space)", Message.Mutate, ui.Button { key: Some("mutate") }), ui.button<Message>(if state.dark {
+        "Light"
+    } else {
+        "Dark"
+    }, Message.ToggleTheme, ui.Button { key: Some("theme"), variant: ui.Variant.Neutral })], ui.Row { gap: 10.0, align: layout.Align.Center })
+    let stats = ui.text<Message>("Updates: {state.tick} · Last 1,000-node update CPU time: {state.last_frame_ms:.3} ms", ui.Text { key: Some("stats") })
+    let body = ui.card<Message>(many_rows(state), ui.Card { padding: geom.uniform_insets(12.0), height: layout.Length.Fill(1.0) })
+    let root = ui.column<Message>([header, stats, body], ui.Column { gap: 12.0, padding: geom.uniform_insets(18.0), align: layout.Align.Stretch })
+    return ui.keymap<Message>(root, [ui.KeyBinding<Message> { key: event.Key.Space, modifiers: event.Modifiers {}, message: Message.Mutate }, ui.KeyBinding<Message> { key: event.Key.D, modifiers: event.Modifiers { control: true }, message: Message.ToggleTheme }])
+}
+
+fn build_parity_scene() -> Result<gfx.Scene, error.GuiError> {
+    let mut scene = gfx.scene()
+    gfx.fill_rect(scene, geom.Rect { x: 0.0, y: 0.0, w: 320.0, h: 240.0 }, gfx.Paint.Solid(color.hex(0xF4F6FA)))
+    gfx.fill_rounded_rect(scene, geom.Rect { x: 16.0, y: 16.0, w: 120.0, h: 56.0 }, 10.0, gfx.Paint.Solid(color.hex(0x2468A0)))
+    let linear = color.Gradient.Linear { start: geom.Point { x: 152.0, y: 16.0 }, end: geom.Point { x: 304.0, y: 72.0 }, stops: [color.Stop { at: 0.0, color: color.hex(0xEA580C) }, color.Stop { at: 1.0, color: color.hex(0x2563EB) }] }
+    gfx.fill_rounded_rect(scene, geom.Rect { x: 152.0, y: 16.0, w: 152.0, h: 56.0 }, 8.0, gfx.Paint.Gradient(linear))
+    let radial = color.Gradient.Radial { center: geom.Point { x: 76.0, y: 132.0 }, radius: 44.0, stops: [color.Stop { at: 0.0, color: color.hex(0xFDE047) }, color.Stop { at: 1.0, color: color.hex(0x10B981) }] }
+    gfx.fill_rounded_rect(scene, geom.Rect { x: 32.0, y: 88.0, w: 88.0, h: 88.0 }, 44.0, gfx.Paint.Gradient(radial))
+    gfx.push_clip(scene, geom.Rect { x: 140.0, y: 88.0, w: 164.0, h: 132.0 })
+    gfx.push_layer(scene, 0.5)
+    gfx.fill_rect(scene, geom.Rect { x: 148.0, y: 96.0, w: 96.0, h: 64.0 }, gfx.Paint.Solid(color.hex(0xE11D48)))
+    gfx.fill_rect(scene, geom.Rect { x: 188.0, y: 120.0, w: 96.0, h: 64.0 }, gfx.Paint.Solid(color.hex(0x1D4ED8)))
+    gfx.pop_layer(scene)
+    let sample = image.from_rgba(2, 2, [42, 98, 195, 255, 232, 158, 72, 255, 74, 147, 84, 255, 251, 231, 167, 255])?
+    gfx.draw_image(scene, sample, geom.Rect { x: 16.0, y: 188.0, w: 36.0, h: 36.0 })
+    gfx.pop_clip(scene)
+    gfx.draw_text(scene, geom.Rect { x: 16.0, y: 190.0, w: 288.0, h: 36.0 }, [text.Span { content: "GPU/CPU parity · 한글 日本語 漢字", style: text.TextStyle { size: 15.0, color: Some(color.hex(0x111827)) } }])
+    return Ok(scene)
+}
+
+struct Demo {
+    id: window.WindowId
+    model: Model
+    runtime: gui.Runtime<Message>
+    first_frame_done: bool = false
+    idle_redraws: i64 = 0
+}
+
+impl event.Handler for Demo {
+    fn handle(self, current: event.Event) -> Result<event.RunControl<Demo>, error.GuiError> {
+        let mut runtime = self.runtime
+        let mut state = self.model
+        let mut first_done = self.first_frame_done
+        let reaction = gui.handle_view_event<Message>(runtime, self.id, current)?
+        if reaction.exit {
+            return Ok(event.RunControl.Exit(Demo { id: self.id, model: state, runtime: runtime, first_frame_done: first_done, idle_redraws: self.idle_redraws }))
+        }
+        let mut changed = false
+        for message in reaction.messages {
+            match message {
+                Message.Mutate => {
+                    let started = time.unix_ms()
+                    state.tick += 1
+                    gui.update_view<Message>(runtime, view(state), cmd.empty<Message>())?
+                    gfx.present(self.id, runtime.frame.scene)?
+                    state.last_frame_ms = f64(time.unix_ms() - started)
+                    gui.update_view<Message>(runtime, view(state), cmd.empty<Message>())?
+                    changed = true
+                }
+                Message.ToggleTheme => {
+                    state.dark = not state.dark
+                    let mode = if state.dark {
+                        style.ThemeMode.Dark
+                    } else {
+                        style.ThemeMode.Light
+                    }
+                    gui.update_view<Message>(runtime, view(state), cmd.set_theme_mode<Message>(mode))?
+                    changed = true
+                }
+            }
+        }
+        if changed or reaction.redraw {
+            gfx.present(self.id, runtime.frame.scene)?
+            first_done = true
+        }
+        return Ok(event.RunControl.Continue(Demo { id: self.id, model: state, runtime: runtime, first_frame_done: first_done, idle_redraws: self.idle_redraws }))
+    }
+}
+
+fn benchmark() -> Result<(), error.GuiError> {
+    // 1. Minimal window first-frame startup (matching README scene).
+    let readme_start = time.unix_ms()
+    let readme_id = window.open(window.WindowOptions { title: "Avocet GUI", width: 640.0, height: 400.0, visible: false })?
+    let mut readme_scene = gfx.scene()
+    gfx.fill_rect(readme_scene, geom.Rect { w: 640.0, h: 400.0 }, gfx.Paint.Solid(color.hex(0x2468A0)))
+    gfx.present(readme_id, readme_scene)?
+    let readme_first_frame_ms = time.unix_ms() - readme_start
+    window.close(readme_id)?
+    // 2. 1,000-node declarative UI benchmark (single-node change).
+    let mut state = initial_model(1000)
+    let size = geom.Size { w: 680.0, h: 460.0 }
+    let mut runtime = gui.mount_view<Message>(view(state), size, style.ThemeMode.Light)?
+    let id = window.open(window.WindowOptions { title: "M6 Benchmark", width: size.w, height: size.h, visible: false })?
+    gfx.present(id, runtime.frame.scene)?
+    // Warm up caches with one single-node mutation.
+    state.tick += 1
+    gui.update_view<Message>(runtime, view(state), cmd.empty<Message>())?
+    gfx.present(id, runtime.frame.scene)?
+
+    let iterations: i64 = 100
+    let mut layout_ms: i64 = 0
+    let mut present_ms: i64 = 0
+    let bench_start = time.unix_ms()
+    let mut i: i64 = 0
+    while i < iterations {
+        state.tick += 1
+        let t0 = time.unix_ms()
+        let next_view = view(state)
+        gui.update_view<Message>(runtime, next_view, cmd.empty<Message>())?
+        let t1 = time.unix_ms()
+        assert runtime.frame.text_measurements <= 2
+        gfx.present(id, runtime.frame.scene)?
+        let t2 = time.unix_ms()
+        layout_ms += t1 - t0
+        present_ms += t2 - t1
+        i += 1
+    }
+    let elapsed_ms = time.unix_ms() - bench_start
+    let avg_ms = f64(elapsed_ms) / f64(iterations)
+    let avg_layout_ms = f64(layout_ms) / f64(iterations)
+    let avg_present_ms = f64(present_ms) / f64(iterations)
+    // Verify 0 redraws when no input or state change occurs.
+    let mut idle_redraws: i64 = 0
+    let mut polls: i64 = 0
+    while polls < 5 {
+        match event.poll()? {
+            Some(ev) => {
+                let r = gui.handle_view_event<Message>(runtime, id, ev)?
+                if r.redraw {
+                    idle_redraws += 1
+                }
+            }
+            none => {}
+        }
+        polls += 1
+    }
+    window.close(id)?
+
+    let mode = env.var("AVOCET_GUI_RENDERER") ?? "auto"
+    println("M6 benchmark (AVOCET_GUI_RENDERER={mode}):")
+    println("  readme_first_frame_ms: {readme_first_frame_ms}")
+    println("  single_node_change_avg_ms (1000 nodes, {iterations} iters): {avg_ms:.3} (layout={avg_layout_ms:.3}, present={avg_present_ms:.3})")
+    println("  idle_redraws: {idle_redraws}")
+    return Ok(())
+}
+
+fn smoke() -> Result<(), error.GuiError> {
+    let scene = build_parity_scene()?
+    let frame = gfx.render_image(scene, 320, 240)?
+    assert image.width(frame) == 320 and image.height(frame) == 240
+    let mut state = initial_model(1000)
+    let mut runtime = gui.mount_view<Message>(view(state), geom.Size { w: 680.0, h: 460.0 }, style.ThemeMode.Light)?
+    assert runtime.frame.text_measurements >= 1000
+    state.tick = 1
+    gui.update_view<Message>(runtime, view(state), cmd.empty<Message>())?
+    assert runtime.frame.text_measurements <= 2
+    let rendered = testing.render_view<Message>(runtime)?
+    assert image.width(rendered) == 680 and image.height(rendered) == 460
+    return Ok(())
+}
+
+fn run() -> Result<(), error.GuiError> {
+    let state = initial_model(1000)
+    let size = geom.Size { w: 680.0, h: 460.0 }
+    let runtime = gui.mount_view<Message>(view(state), size, style.ThemeMode.Light)?
+    let id = window.open(window.WindowOptions { title: "Avocet M6 GPU & Performance", width: size.w, height: size.h })?
+    let result = event.run<Demo>(Demo { id: id, model: state, runtime: runtime })
+    let closed = window.close(id)
+    result?
+    return closed
+}
+
+pub fn main() -> i32 {
+    let args = env.args()
+    let mode_smoke = args.contains("--smoke")
+    let mode_bench = args.contains("--bench")
+    let result = if mode_bench {
+        benchmark()
+    } else if mode_smoke {
+        smoke()
+    } else {
+        run()
+    }
+    match result {
+        Ok(_) => {
+            if mode_smoke {
+                println("M6 GPU and performance smoke test passed")
+            }
+            return 0
+        }
+        Err(e) => {
+            io.eprintln(e.message)
+            return 1
+        }
+    }
+}

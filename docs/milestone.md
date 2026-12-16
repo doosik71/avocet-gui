@@ -177,7 +177,7 @@ Release 빌드, GPU 렌더러 기준이며 M6에서 측정 환경과 함께 기�
 | :--- | :--- | :--- |
 | CPU 래스터라이저·이미지 디코더 | 자체 구현, Apache-2.0 호환 라이브러리 | M3 |
 | Windows IME | IMM32 먼저, TSF 먼저 | M5 |
-| Linux GPU 대체 경로 | CPU 경로만, OpenGL ES 3 추가 | M6 |
+| Linux GPU 대체 경로 | CPU 경로만 (확정 — 플랫폼 독립 렌더러 인터페이스 유지) | M6 |
 
 ## 위험 요소
 

@@ -198,6 +198,7 @@ int32_t ag_close(int64_t id)
     while (*link && (*link)->id != id) link = &(*link)->next;
     if (!*link) return AG_CLOSED;
     struct ag_window *w = *link;
+    ag_renderer_destroy_window(w->id);
     int rc = backend->close(w);
     if (rc < 0) return rc;
     *link = w->next;
@@ -331,15 +332,34 @@ int32_t ag_begin_frame(int64_t id)
     if (!w) return AG_CLOSED;
     if ((double)w->width * w->scale > 32767 || (double)w->height * w->scale > 32767) return AG_RENDER;
     int width = ag_pixels(w->width, w->scale), height = ag_pixels(w->height, w->scale);
-    size_t count = (size_t)width * height;
-    if (width != w->frame_width || height != w->frame_height) {
-        uint32_t *frame = realloc(w->frame, count * sizeof *frame);
-        if (!frame) return AG_RENDER;
+    if (!ag_renderer_is_gpu() || !w->native_handle) {
+        size_t count = (size_t)width * height;
+        if (width != w->frame_width || height != w->frame_height) {
+            uint32_t *frame = realloc(w->frame, count * sizeof *frame);
+            if (!frame) return AG_RENDER;
+            w->frame = frame;
+            w->frame_width = width;
+            w->frame_height = height;
+        }
+    }
+    bool uses_gpu = false;
+    int32_t rc = ag_renderer_begin_window(id, w->native_display, w->native_handle, w->surface_kind,
+                                          w->frame, width, height, w->scale, &uses_gpu);
+    if (rc == 0 && !uses_gpu && !w->frame) {
+        size_t count = (size_t)width * height;
+        uint32_t *frame = malloc(count * sizeof *frame);
+        if (!frame) {
+            ag_renderer_cancel(id);
+            return AG_RENDER;
+        }
         w->frame = frame;
         w->frame_width = width;
         w->frame_height = height;
+        ag_renderer_cancel(id);
+        rc = ag_renderer_begin_window(id, w->native_display, w->native_handle, w->surface_kind,
+                                      w->frame, width, height, w->scale, &uses_gpu);
     }
-    return ag_renderer_begin(id, w->frame, width, height, w->scale);
+    return rc;
 }
 
 /* Negative ID reserved for the offscreen renderer. Window IDs are positive. */
@@ -370,20 +390,12 @@ static void free_offscreen(void)
 int32_t ag_end_offscreen(uint8_t *rgba, int64_t byte_count)
 {
     if (!offscreen_frame) return AG_INVALID;
-    int32_t status = ag_renderer_end(-1);
-    if (status == 0) {
-        if (rgba && byte_count == (int64_t)offscreen_count * 4) {
-            for (size_t i = 0; i < offscreen_count; ++i) {
-                uint32_t pixel = offscreen_frame[i];
-                rgba[i * 4] = (uint8_t)(pixel >> 16);
-                rgba[i * 4 + 1] = (uint8_t)(pixel >> 8);
-                rgba[i * 4 + 2] = (uint8_t)pixel;
-                rgba[i * 4 + 3] = 255;
-            }
-        } else {
-            status = AG_INVALID;
-        }
+    if (!rgba || byte_count != (int64_t)offscreen_count * 4) {
+        ag_renderer_cancel(-1);
+        free_offscreen();
+        return AG_INVALID;
     }
+    int32_t status = ag_renderer_end_offscreen(rgba, byte_count);
     free_offscreen();
     return status;
 }
@@ -401,7 +413,7 @@ int32_t ag_fill_rect(int64_t id, float x, float y, float width, float height,
 {
     struct ag_window *w = find_window(id);
     if (!w) return AG_CLOSED;
-    if (!w->frame || !isfinite(x) || !isfinite(y) || !isfinite(width) || !isfinite(height) ||
+    if (!isfinite(x) || !isfinite(y) || !isfinite(width) || !isfinite(height) ||
         !isfinite(r) || !isfinite(g) || !isfinite(b) || !isfinite(a)) return AG_INVALID;
     return ag_renderer_fill_rect(id, x, y, width, height, r, g, b, a);
 }
@@ -410,8 +422,14 @@ int32_t ag_end_frame(int64_t id)
 {
     struct ag_window *w = find_window(id);
     if (!w) return AG_CLOSED;
-    int rc = ag_renderer_end(id);
+    bool gpu_presented = false;
+    int rc = ag_renderer_end_window(id, w->visible, &gpu_presented);
     if (rc < 0) return rc;
+    if (gpu_presented) {
+        w->gpu_presented = true;
+        return 0;
+    }
+    w->gpu_presented = false;
     uint32_t *previous = w->pixels;
     int previous_width = w->pixel_width, previous_height = w->pixel_height;
     w->pixels = w->frame;

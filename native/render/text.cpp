@@ -70,6 +70,15 @@ std::unordered_map<int64_t, std::shared_ptr<Face>> loaded_faces;
 std::unordered_map<std::string, std::shared_ptr<Face>> face_cache;
 std::unordered_map<std::string, std::shared_ptr<Face>> cluster_face_cache;
 
+struct CachedMeasure {
+    float width = 0.0f;
+    float height = 0.0f;
+    float baseline = 0.0f;
+    int64_t lines = 0;
+};
+std::unordered_map<std::string, CachedMeasure> measure_cache;
+constexpr size_t kMaxMeasureCacheEntries = 4096u;
+
 bool initialize_freetype()
 {
     if (ft_ready) return true;
@@ -714,6 +723,35 @@ extern "C" int32_t ag_text_measure_spans(const char *content, int64_t content_by
         (has_max_width && (!std::isfinite(max_width) || max_width <= 0.0f))) return AG_INVALID;
     std::lock_guard<std::mutex> guard(text_mutex);
     if (!initialize_freetype()) return AG_UNAVAILABLE;
+
+    std::string cache_key;
+    if (content && families && span_lengths && family_lengths && font_ids && attributes && values &&
+        content_bytes >= 0 && family_bytes >= 0 && span_count >= 0 && span_count <= 64) {
+        cache_key.reserve(static_cast<size_t>(content_bytes + family_bytes + span_count * 48 + 16));
+        cache_key.append(reinterpret_cast<const char *>(&has_max_width), sizeof(has_max_width));
+        if (has_max_width) cache_key.append(reinterpret_cast<const char *>(&max_width), sizeof(max_width));
+        cache_key.append(reinterpret_cast<const char *>(&span_count), sizeof(span_count));
+        cache_key.append(content, static_cast<size_t>(content_bytes));
+        cache_key.push_back('\0');
+        cache_key.append(families, static_cast<size_t>(family_bytes));
+        cache_key.append(reinterpret_cast<const char *>(span_lengths), static_cast<size_t>(span_count) * sizeof(int64_t));
+        cache_key.append(reinterpret_cast<const char *>(family_lengths), static_cast<size_t>(span_count) * sizeof(int64_t));
+        cache_key.append(reinterpret_cast<const char *>(font_ids), static_cast<size_t>(span_count) * sizeof(int64_t));
+        cache_key.append(reinterpret_cast<const char *>(attributes), static_cast<size_t>(span_count) * 5 * sizeof(int32_t));
+        for (int64_t i = 0; i < span_count; ++i) {
+            // Only size and line_height affect measurement (skip RGBA color values).
+            cache_key.append(reinterpret_cast<const char *>(values + i * 6), 2 * sizeof(float));
+        }
+        auto cached = measure_cache.find(cache_key);
+        if (cached != measure_cache.end()) {
+            *width_out = cached->second.width;
+            *height_out = cached->second.height;
+            *baseline_out = cached->second.baseline;
+            *lines_out = cached->second.lines;
+            return 0;
+        }
+    }
+
     auto spans = parse_spans(content, content_bytes, span_lengths, families, family_bytes, family_lengths,
                              font_ids, attributes, values, span_count);
     if (span_count && spans.empty()) return AG_INVALID;
@@ -725,6 +763,10 @@ extern "C" int32_t ag_text_measure_spans(const char *content, int64_t content_by
     *height_out = static_cast<float>(state.lines == 0 ? 0 : state.y + (state.line_step > 0 ? state.line_step : 0));
     *baseline_out = static_cast<float>(state.baseline);
     *lines_out = state.lines;
+    if (!cache_key.empty()) {
+        if (measure_cache.size() >= kMaxMeasureCacheEntries) measure_cache.clear();
+        measure_cache.emplace(std::move(cache_key), CachedMeasure{ *width_out, *height_out, *baseline_out, *lines_out });
+    }
     return 0;
 }
 

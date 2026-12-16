@@ -392,20 +392,65 @@ fn present_command(id: window.WindowId, command: DrawCommand) -> Result<(), erro
     }
 }
 
+fn flush_rect_batch(id: window.WindowId, rects: mut [f32]) -> Result<(), error.GuiError> {
+    if rects.len == 0 {
+        return Ok(())
+    }
+    let count = i64(rects.len) / 9
+    let status = ffi {
+        native.ag_renderer_fill_rects_batch(id.value, rects, count)
+    }
+    rects = []
+    return native_status.checked(status, "fill rectangle batch")
+}
+
+fn submit_commands(id: window.WindowId, commands: [DrawCommand]) -> Result<(), error.GuiError> {
+    let mut batch: [f32] = []
+    for command in commands {
+        match command {
+            DrawCommand.FillRect { rect: rect, paint: Paint.Solid(value) } => {
+                batch.push(rect.x)
+                batch.push(rect.y)
+                batch.push(rect.w)
+                batch.push(rect.h)
+                batch.push(0.0)
+                batch.push(value.r)
+                batch.push(value.g)
+                batch.push(value.b)
+                batch.push(value.a)
+            }
+            DrawCommand.FillRoundedRect { rect: rect, radius: radius, paint: Paint.Solid(value) } => {
+                batch.push(rect.x)
+                batch.push(rect.y)
+                batch.push(rect.w)
+                batch.push(rect.h)
+                batch.push(radius)
+                batch.push(value.r)
+                batch.push(value.g)
+                batch.push(value.b)
+                batch.push(value.a)
+            }
+            _ => {
+                flush_rect_batch(id, batch)?
+                present_command(id, command)?
+            }
+        }
+    }
+    return flush_rect_batch(id, batch)
+}
+
 /// Submits a scene to an open window. Closed windows or renderer errors are reported.
 pub fn present(id: window.WindowId, scene: Scene) -> Result<(), error.GuiError> {
     native_status.checked(ffi {
         native.ag_begin_frame(id.value)
     }, "begin frame")?
-    for command in scene.commands {
-        match present_command(id, command) {
-            Ok(_) => {}
-            Err(e) => {
-                ffi {
-                    native.ag_cancel_frame(id.value)
-                }
-                return Err(e)
+    match submit_commands(id, scene.commands) {
+        Ok(_) => {}
+        Err(e) => {
+            ffi {
+                native.ag_cancel_frame(id.value)
             }
+            return Err(e)
         }
     }
     return native_status.checked(ffi {
@@ -432,9 +477,7 @@ pub fn render_image(scene: Scene, width: i64, height: i64) -> Result<image.Image
         native.ag_cancel_offscreen()
     }
     let target = window.WindowId { value: -1 }
-    for command in scene.commands {
-        present_command(target, command)?
-    }
+    submit_commands(target, scene.commands)?
     native_status.checked(ffi {
         native.ag_end_offscreen(pixels, size)
     }, "read offscreen frame")?

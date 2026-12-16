@@ -38,8 +38,8 @@ set_target_properties(avogui PROPERTIES
 if(WIN32)
     find_package(Freetype REQUIRED)
     find_package(harfbuzz CONFIG REQUIRED)
-    target_sources(avogui PRIVATE win32/window.c win32/clipboard.c render/font_win32.cpp)
-    target_link_libraries(avogui PRIVATE user32 gdi32 advapi32 imm32 shell32 dwrite Freetype::Freetype harfbuzz::harfbuzz blend2d::blend2d lunasvg::lunasvg)
+    target_sources(avogui PRIVATE win32/window.c win32/clipboard.c render/font_win32.cpp render/d3d11/d3d11_renderer.cpp)
+    target_link_libraries(avogui PRIVATE user32 gdi32 advapi32 imm32 shell32 dwrite d3d11 dxgi Freetype::Freetype harfbuzz::harfbuzz blend2d::blend2d lunasvg::lunasvg)
     set_target_properties(avogui PROPERTIES PREFIX "" WINDOWS_EXPORT_ALL_SYMBOLS ON)
 
     add_executable(avogui_event_run_test EXCLUDE_FROM_ALL tests/win32_event_run.c)
@@ -73,10 +73,29 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     wayland_protocol(viewporter stable/viewporter/viewporter.xml)
     wayland_protocol(text-input-v3 unstable/text-input/text-input-unstable-v3.xml)
     wayland_protocol(pointer-gestures unstable/pointer-gestures/pointer-gestures-unstable-v1.xml)
-    target_sources(avogui PRIVATE linux.c wayland/window.c x11/window.c render/font_linux.cpp)
+    target_sources(avogui PRIVATE linux.c wayland/window.c x11/window.c render/font_linux.cpp render/vulkan/vulkan_renderer.cpp)
+    find_path(VULKAN_INCLUDE_DIR vulkan/vulkan.h)
+    find_program(GLSLANG_VALIDATOR glslangValidator)
+    if(VULKAN_INCLUDE_DIR AND GLSLANG_VALIDATOR)
+        set(VK_VS_SPV "${CMAKE_CURRENT_BINARY_DIR}/quad_vs_spv.h")
+        set(VK_PS_SPV "${CMAKE_CURRENT_BINARY_DIR}/quad_ps_spv.h")
+        add_custom_command(OUTPUT "${VK_VS_SPV}"
+            COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.1 --vn ag_vulkan_quad_vs_spv
+                    "${CMAKE_CURRENT_SOURCE_DIR}/render/vulkan/quad.vert" -o "${VK_VS_SPV}"
+            DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/render/vulkan/quad.vert" VERBATIM)
+        add_custom_command(OUTPUT "${VK_PS_SPV}"
+            COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.1 --vn ag_vulkan_quad_ps_spv
+                    "${CMAKE_CURRENT_SOURCE_DIR}/render/vulkan/quad.frag" -o "${VK_PS_SPV}"
+            DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/render/vulkan/quad.frag" VERBATIM)
+        target_sources(avogui PRIVATE "${VK_VS_SPV}" "${VK_PS_SPV}")
+        target_include_directories(avogui PRIVATE "${VULKAN_INCLUDE_DIR}")
+        target_compile_definitions(avogui PRIVATE AVOGUI_HAS_VULKAN=1)
+    else()
+        target_compile_definitions(avogui PRIVATE AVOGUI_HAS_VULKAN=0)
+    endif()
     target_include_directories(avogui PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
     target_compile_definitions(avogui PRIVATE _POSIX_C_SOURCE=200809L)
-    target_link_libraries(avogui PRIVATE PkgConfig::DESKTOP PkgConfig::TEXT blend2d::blend2d lunasvg::lunasvg m)
+    target_link_libraries(avogui PRIVATE PkgConfig::DESKTOP PkgConfig::TEXT blend2d::blend2d lunasvg::lunasvg m dl)
 else()
     message(FATAL_ERROR "Avocet GUI supports desktop Windows and Linux")
 endif()
