@@ -12,6 +12,7 @@
 /tests/prerequisite/Avocet.lock
 /tests/prerequisite/target/
 __pycache__/
+*.log
 
 # Release archives produced by tools/package-release.py
 /dist/

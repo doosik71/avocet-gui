@@ -222,13 +222,13 @@ fn set_fill(id: window.WindowId, paint: Paint) -> Result<(), error.GuiError> {
         Paint.Gradient(color.Gradient.Linear { start: start, end: end, stops: stops }) => {
             let values = fill_data(stops)
             return native_status.checked(ffi {
-                native.ag_renderer_set_linear_fill(id.value, start.x, start.y, end.x, end.y, values, i64(values.len))
+                native.ag_renderer_set_linear_fill(id.value, start.x, start.y, end.x, end.y, values, i64(stops.len))
             }, "set linear gradient")
         }
         Paint.Gradient(color.Gradient.Radial { center: center, radius: radius, stops: stops }) => {
             let values = fill_data(stops)
             return native_status.checked(ffi {
-                native.ag_renderer_set_radial_fill(id.value, center.x, center.y, radius, values, i64(values.len))
+                native.ag_renderer_set_radial_fill(id.value, center.x, center.y, radius, values, i64(stops.len))
             }, "set radial gradient")
         }
     }

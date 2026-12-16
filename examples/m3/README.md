@@ -9,8 +9,16 @@ Build the native library for the current OS from the repository root:
 ```sh
 # Windows
 vcpkg install freetype harfbuzz --triplet x64-windows-static
-cmake -S native -B native/build/windows -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
-cmake --build native/build/windows --config Release
+
+"%VS_CMAKE%" --fresh -S native -B native/build/windows ^
+  -G "Visual Studio 18 2026" ^
+  -A x64 ^
+  "-DCMAKE_TOOLCHAIN_FILE=%VCPKG_ROOT%/scripts/buildsystems/vcpkg.cmake" ^
+  -DVCPKG_TARGET_TRIPLET=x64-windows-static ^
+  "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded$<$<CONFIG:Debug>:Debug>" ^
+  -DFETCHCONTENT_BASE_DIR=D:/dev/avocet-gui/native/build/windows/_deps-msvc
+
+"%VS_CMAKE%" --build native/build/windows --config Release --target avogui
 
 # Linux
 cmake -S native -B native/build/linux
@@ -21,7 +29,7 @@ Then run from the repository root so the fixture paths resolve:
 
 ```sh
 avocet check examples/m3
-avocet run examples/m3
+avocet run examples/m3 -- C:\Windows\Fonts\arial.ttf
 ```
 
 To check loading an explicit font file, pass its path after `--`:

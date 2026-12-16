@@ -15,6 +15,8 @@
 
 namespace {
 
+// Initialize the static Blend2D runtime before constructing its global objects.
+BLRuntimeInitializer blend2d_runtime;
 BLImage target;
 BLContext root_context;
 BLContext *context = &root_context;
