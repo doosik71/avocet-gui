@@ -5,6 +5,7 @@
 #include <imm.h>
 #include <shellapi.h>
 #include "backend.h"
+#include "a11y.h"
 #include <limits.h>
 #include <math.h>
 #include <stdlib.h>
@@ -360,6 +361,11 @@ static LRESULT handle_window_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     }
     if (!win->ready) return DefWindowProcW(hwnd, msg, wp, lp);
     switch (msg) {
+    case WM_GETOBJECT: {
+        LRESULT a11y_res = ag_win32_a11y_get_object(w, wp, lp);
+        if (a11y_res != 0) return a11y_res;
+        break;
+    }
     case WM_SETTINGCHANGE:
     case WM_THEMECHANGED:
         ag_emit(w, AG_THEME_CHANGED, 0, 0);
@@ -367,8 +373,32 @@ static LRESULT handle_window_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_CLOSE:
         ag_emit(w, AG_CLOSE_REQUESTED, 0, 0);
         return 0;
+    case WM_ACTIVATE:
+        if (LOWORD(wp) != WA_INACTIVE) {
+            struct ag_window *modal = ag_window_modal_child(w->id);
+            if (modal && modal->platform) {
+                HWND mh = state(modal)->handle;
+                if (IsWindow(mh)) {
+                    BringWindowToTop(mh);
+                    SetActiveWindow(mh);
+                    ag_request_modal_attention(modal);
+                }
+            }
+        }
+        break;
     case WM_SETFOCUS:
     case WM_KILLFOCUS:
+        if (msg == WM_SETFOCUS) {
+            struct ag_window *modal = ag_window_modal_child(w->id);
+            if (modal && modal->platform) {
+                HWND mh = state(modal)->handle;
+                if (IsWindow(mh)) {
+                    SetActiveWindow(mh);
+                    ag_request_modal_attention(modal);
+                    return 0;
+                }
+            }
+        }
         if (msg == WM_KILLFOCUS) {
             win->surrogate = 0;
             if (win->composing) ag_emit(w, AG_IME_CANCEL, 0, 0);
@@ -377,6 +407,10 @@ static LRESULT handle_window_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         ag_focus(w, msg == WM_SETFOCUS);
         break;
     case WM_SETCURSOR:
+        if ((HIWORD(lp) == WM_LBUTTONDOWN || HIWORD(lp) == WM_RBUTTONDOWN) && ag_window_has_modal_child(w->id)) {
+            struct ag_window *modal = ag_window_modal_child(w->id);
+            if (modal) ag_request_modal_attention(modal);
+        }
         if (LOWORD(lp) == HTCLIENT && (win->cursor || win->cursor_hidden)) {
             SetCursor(win->cursor_hidden ? NULL : win->cursor);
             return TRUE;
@@ -598,11 +632,16 @@ static int open_win32(struct ag_window *w, const char *title)
     w->platform = win;
     win->style = w->decorations ? WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX : WS_POPUP;
     if (w->resizable) win->style |= WS_THICKFRAME | WS_MAXIMIZEBOX;
+    HWND parent_hwnd = NULL;
+    if (w->parent_id > 0) {
+        struct ag_window *parent = ag_find_window(w->parent_id);
+        if (parent && parent->platform) parent_hwnd = state(parent)->handle;
+    }
     DPI_AWARENESS_CONTEXT old = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     bool fullscreen = w->fullscreen;
     w->fullscreen = false;
     HWND handle = CreateWindowExW(0, window_class, caption, win->style, CW_USEDEFAULT, CW_USEDEFAULT,
-                                  100, 100, NULL, NULL, GetModuleHandleW(NULL), w);
+                                  100, 100, parent_hwnd, NULL, GetModuleHandleW(NULL), w);
     free(caption);
     int rc = handle ? size_win32(w, w->width, w->height) : AG_UNAVAILABLE;
     if (rc == 0 && fullscreen) rc = fullscreen_win32(w, true);
@@ -611,6 +650,7 @@ static int open_win32(struct ag_window *w, const char *title)
         w->native_handle = (uintptr_t)handle;
         w->surface_kind = 1;
         DragAcceptFiles(handle, TRUE);
+        if (w->modal && parent_hwnd && w->visible) EnableWindow(parent_hwnd, FALSE);
         if (w->visible) ShowWindow(handle, SW_SHOW);
         w->focused = GetFocus() == handle;
         RECT rect;
@@ -627,10 +667,27 @@ static int open_win32(struct ag_window *w, const char *title)
     return rc;
 }
 
+static void restore_win32_modal_parent(struct ag_window *w)
+{
+    if (!w->modal || w->parent_id <= 0) return;
+    struct ag_window *parent = ag_find_window(w->parent_id);
+    if (!parent || !parent->platform) return;
+    bool prev_visible = w->visible;
+    w->visible = false;
+    bool still_modal = ag_window_has_modal_child(w->parent_id);
+    w->visible = prev_visible;
+    if (!still_modal) {
+        HWND ph = state(parent)->handle;
+        EnableWindow(ph, TRUE);
+        SetActiveWindow(ph);
+    }
+}
+
 static int close_win32(struct ag_window *w)
 {
     struct win_window *win = state(w);
     win->ready = false;
+    restore_win32_modal_parent(w);
     if (!DestroyWindow(win->handle)) {
         win->ready = true;
         return AG_IO;
@@ -669,6 +726,14 @@ static int minimize_win32(struct ag_window *w, bool enabled)
 static int show_win32(struct ag_window *w, bool visible)
 {
     w->visible = visible;
+    if (w->modal && w->parent_id > 0) {
+        struct ag_window *parent = ag_find_window(w->parent_id);
+        if (parent && parent->platform) {
+            HWND ph = state(parent)->handle;
+            if (visible) EnableWindow(ph, FALSE);
+            else if (!ag_window_has_modal_child(w->parent_id)) EnableWindow(ph, TRUE);
+        }
+    }
     ShowWindow(state(w)->handle, visible ? SW_SHOW : SW_HIDE);
     if (visible) ag_emit(w, AG_REDRAW, 0, 0);
     return 0;
@@ -790,8 +855,83 @@ static int ime_area_win32(struct ag_window *w, float x, float y, float width, fl
     return success ? 0 : AG_UNAVAILABLE;
 }
 
+typedef HRESULT (WINAPI *ag_get_dpi_for_monitor_fn)(HMONITOR, int, UINT *, UINT *);
+
+struct win_monitor_list {
+    struct ag_monitor *items;
+    int32_t count;
+    int32_t capacity;
+    ag_get_dpi_for_monitor_fn get_dpi;
+    bool failed;
+};
+
+static BOOL CALLBACK enum_monitor_proc(HMONITOR mon, HDC hdc, LPRECT rect, LPARAM data)
+{
+    (void)hdc; (void)rect;
+    struct win_monitor_list *acc = (struct win_monitor_list *)data;
+    MONITORINFOEXW info;
+    memset(&info, 0, sizeof info);
+    info.cbSize = sizeof info;
+    if (!GetMonitorInfoW(mon, (LPMONITORINFO)&info)) return TRUE;
+    if (acc->count == acc->capacity) {
+        int32_t next = acc->capacity ? acc->capacity * 2 : 4;
+        struct ag_monitor *grown = realloc(acc->items, (size_t)next * sizeof *grown);
+        if (!grown) { acc->failed = true; return FALSE; }
+        acc->items = grown;
+        acc->capacity = next;
+    }
+    float scale = 1.0f;
+    if (acc->get_dpi) {
+        UINT dx = 96, dy = 96;
+        if (SUCCEEDED(acc->get_dpi(mon, 0 /* MDT_EFFECTIVE_DPI */, &dx, &dy)) && dx > 0) {
+            scale = (float)dx / 96.0f;
+        }
+    }
+    int name_len = 0;
+    char *name = utf8_from_wide(info.szDevice, (int)wcslen(info.szDevice), &name_len);
+    struct ag_monitor *m = &acc->items[acc->count++];
+    m->name = name ? name : strdup("Monitor");
+    m->bx = (float)info.rcMonitor.left / scale;
+    m->by = (float)info.rcMonitor.top / scale;
+    m->bw = (float)(info.rcMonitor.right - info.rcMonitor.left) / scale;
+    m->bh = (float)(info.rcMonitor.bottom - info.rcMonitor.top) / scale;
+    m->wx = (float)info.rcWork.left / scale;
+    m->wy = (float)info.rcWork.top / scale;
+    m->ww = (float)(info.rcWork.right - info.rcWork.left) / scale;
+    m->wh = (float)(info.rcWork.bottom - info.rcWork.top) / scale;
+    m->scale = scale;
+    m->primary = (info.dwFlags & MONITORINFOF_PRIMARY) != 0;
+    return TRUE;
+}
+
+static int monitors_win32(struct ag_monitor **out, int32_t *count_out)
+{
+    DPI_AWARENESS_CONTEXT old = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    HMODULE shcore = LoadLibraryW(L"shcore.dll");
+    ag_get_dpi_for_monitor_fn get_dpi = shcore ? (ag_get_dpi_for_monitor_fn)GetProcAddress(shcore, "GetDpiForMonitor") : NULL;
+    struct win_monitor_list acc = { .get_dpi = get_dpi };
+    BOOL ok = EnumDisplayMonitors(NULL, NULL, enum_monitor_proc, (LPARAM)&acc);
+    if (shcore) FreeLibrary(shcore);
+    if (old) SetThreadDpiAwarenessContext(old);
+    if (!ok || acc.failed) {
+        ag_free_monitors(acc.items, acc.count);
+        return AG_IO;
+    }
+    *out = acc.items;
+    *count_out = acc.count;
+    return 0;
+}
+
+HWND ag_win32_hwnd(int64_t window_id)
+{
+    struct ag_window *w = ag_find_window(window_id);
+    if (!w || !w->platform) return NULL;
+    return state(w)->handle;
+}
+
 const struct ag_backend ag_win32 = {
     connect_win32, open_win32, close_win32, title_win32, size_win32, position_win32,
     fullscreen_win32, minimize_win32, show_win32, pump_win32, present_win32,
-    begin_event_run_win32, end_event_run_win32, cursor_win32, ime_area_win32
+    begin_event_run_win32, end_event_run_win32, cursor_win32, ime_area_win32,
+    .monitors = monitors_win32
 };

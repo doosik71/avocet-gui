@@ -1,0 +1,841 @@
+use gui
+use gui.cmd
+use gui.color
+use gui.dialog
+use gui.editor
+use gui.error
+use gui.event
+use gui.geom
+use gui.gfx
+use gui.layout
+use gui.style
+use gui.testing
+use gui.ui
+use gui.window
+use std.env
+use std.io
+use std.time
+
+struct State {
+    count: i64 = 0
+    inspector_open: bool = false
+    modal_open: bool = false
+    modal_attention: ui.ModalAttention = ui.ModalAttention.Flash
+    dim_parent: bool = false
+    inline_dialog_open: bool = false
+    toast_text: str? = none
+    selected_radio: i64 = 0
+    notes: editor.State
+    status: str = "Ready"
+    dialog_log: str = "No dialog invoked yet."
+    monitors_summary: str = ""
+    primary_scale: f32 = 1.0
+    inspector_scale: f32 = 1.0
+    dark: bool = false
+}
+
+enum Msg {
+    Increment
+    Decrement
+    ToggleInspector
+    CloseInspector
+    OpenModal
+    ConfirmModal
+    CloseModal
+    SetModalAttention(ui.ModalAttention)
+    ToggleDimParent
+    ToggleInlineDialog
+    DismissInlineDialog
+    DismissToast
+    SelectRadio(i64)
+    OpenFileDialog
+    SaveFileDialog
+    ShowMessageDialog
+    RefreshMonitors
+    ToggleTheme
+    CloseInspectorByCmd
+    InspectorPing
+}
+
+fn attention_tag(mode: ui.ModalAttention) -> i64 {
+    return match mode {
+        ui.ModalAttention.None => 0
+        ui.ModalAttention.BorderPulse => 1
+        ui.ModalAttention.Flash => 2
+        ui.ModalAttention.Shake => 3
+        ui.ModalAttention.Bounce => 4
+    }
+}
+
+fn attention_label(mode: ui.ModalAttention) -> str {
+    return match mode {
+        ui.ModalAttention.None => "None"
+        ui.ModalAttention.BorderPulse => "Border"
+        ui.ModalAttention.Flash => "Flash"
+        ui.ModalAttention.Shake => "Shake"
+        ui.ModalAttention.Bounce => "Bounce"
+    }
+}
+
+fn format_monitors(list: [window.Monitor]) -> str {
+    if list.len == 0 {
+        return "No monitors reported"
+    }
+    let mut out = ""
+    let mut idx: i64 = 0
+    for m in list {
+        let tag = if m.primary {
+            " [primary]"
+        } else {
+            ""
+        }
+        let line = "{m.name}{tag}: {i64(m.bounds.w)}x{i64(m.bounds.h)} @ {m.scale}x"
+        out = if idx == 0 {
+            line
+        } else {
+            "{out} | {line}"
+        }
+        idx += 1
+    }
+    return out
+}
+
+fn initial_state() -> State {
+    let summary = match window.monitors() {
+        Ok(list) => format_monitors(list)
+        Err(e) => "Monitors unavailable: {e.message}"
+    }
+    return State { notes: editor.create("Accessible text input", true), monitors_summary: summary }
+}
+
+fn update(state: State, msg: Msg, manager: gui.MultiWindow<Msg>?) -> (State, cmd.Cmd<Msg>) {
+    let mut next = state
+    match msg {
+        Msg.Increment => {
+            next.count += 1
+            next.status = "Count incremented to {next.count}"
+        }
+        Msg.Decrement => {
+            next.count -= 1
+            next.status = "Count decremented to {next.count}"
+        }
+        Msg.ToggleInspector => {
+            next.inspector_open = not next.inspector_open
+            next.status = if next.inspector_open {
+                "Inspector window opened"
+            } else {
+                "Inspector window closed"
+            }
+        }
+        Msg.CloseInspector => {
+            next.inspector_open = false
+            next.status = "Inspector closed via CloseRequested"
+        }
+        Msg.OpenModal => {
+            next.modal_open = true
+            next.status = "Modal child window opened"
+        }
+        Msg.ConfirmModal => {
+            next.modal_open = false
+            next.count += 10
+            next.status = "Modal confirmed (+10)"
+        }
+        Msg.CloseModal => {
+            next.modal_open = false
+            next.status = "Modal cancelled"
+        }
+        Msg.SetModalAttention(mode) => {
+            next.modal_attention = mode
+            next.status = "Modal attention: {attention_label(mode)}"
+        }
+        Msg.ToggleDimParent => {
+            next.dim_parent = not next.dim_parent
+            next.status = if next.dim_parent {
+                "Modal parent dimming enabled"
+            } else {
+                "Modal parent dimming disabled"
+            }
+        }
+        Msg.ToggleInlineDialog => {
+            next.inline_dialog_open = not next.inline_dialog_open
+        }
+        Msg.DismissInlineDialog => {
+            next.inline_dialog_open = false
+        }
+        Msg.DismissToast => {
+            next.toast_text = none
+        }
+        Msg.SelectRadio(index) => {
+            next.selected_radio = index
+            next.status = "Selected option {index}"
+        }
+        Msg.OpenFileDialog => {
+            next.status = "Opening OS file picker..."
+            return (next, cmd.request_open_files<Msg>("open", dialog.OpenOptions { title: "Open File", filters: Some([dialog.FileFilter { name: "Avocet / Text", extensions: ["avo", "txt", "md"] }]), multiple: true }))
+        }
+        Msg.SaveFileDialog => {
+            next.status = "Opening OS save dialog..."
+            return (next, cmd.request_save_file<Msg>("save", dialog.SaveOptions { title: "Save Document", suggested_name: Some("notes.txt"), filters: Some([dialog.FileFilter { name: "Text Files", extensions: ["txt"] }]) }))
+        }
+        Msg.ShowMessageDialog => {
+            next.status = "Showing OS message dialog..."
+            return (next, cmd.request_show_message<Msg>("confirm", dialog.MessageOptions { title: "Avocet GUI", message: "Proceed with M8 OS dialog confirmation?", kind: dialog.MessageKind.Question, buttons: dialog.MessageButtons.YesNo }))
+        }
+        Msg.RefreshMonitors => {
+            next.monitors_summary = match window.monitors() {
+                Ok(list) => format_monitors(list)
+                Err(e) => "Monitors unavailable: {e.message}"
+            }
+            next.status = "Refreshed monitor list"
+        }
+        Msg.ToggleTheme => {
+            next.dark = not next.dark
+            return (next, cmd.set_theme_mode<Msg>(if next.dark {
+                style.ThemeMode.Dark
+            } else {
+                style.ThemeMode.Light
+            }))
+        }
+        Msg.CloseInspectorByCmd => {
+            match manager {
+                Some(m) => {
+                    match gui.find_child_window<Msg>(m, "inspector-win") {
+                        Some(wid) => {
+                            next.inspector_open = false
+                            next.status = "Closed inspector via cmd.close_window"
+                            return (next, cmd.close_window<Msg>(wid))
+                        }
+                        none => {}
+                    }
+                }
+                none => {}
+            }
+        }
+        Msg.InspectorPing => {
+            next.count += 5
+            next.status = "Inspector ping (+5)"
+        }
+    }
+    return (next, cmd.empty<Msg>())
+}
+
+fn apply_dialog_outcome(state: mut State, outcome: gui.DialogOutcome) {
+    match outcome {
+        gui.DialogOutcome.Files(key, result) => {
+            match result {
+                Ok(Some(paths)) => {
+                    state.dialog_log = "Open[{key}]: {paths.len} file(s), first={paths[0]}"
+                    state.status = "Selected {paths.len} file(s)"
+                }
+                Ok(none) => {
+                    state.dialog_log = "Open[{key}]: cancelled"
+                    state.status = "Open dialog cancelled"
+                }
+                Err(e) => {
+                    state.dialog_log = "Open[{key}] error: {e.message}"
+                    state.status = "Open dialog unavailable"
+                }
+            }
+        }
+        gui.DialogOutcome.Saved(key, result) => {
+            match result {
+                Ok(Some(path)) => {
+                    state.dialog_log = "Save[{key}]: {path}"
+                    state.status = "Saved path chosen"
+                }
+                Ok(none) => {
+                    state.dialog_log = "Save[{key}]: cancelled"
+                    state.status = "Save dialog cancelled"
+                }
+                Err(e) => {
+                    state.dialog_log = "Save[{key}] error: {e.message}"
+                    state.status = "Save dialog unavailable"
+                }
+            }
+        }
+        gui.DialogOutcome.Message(key, result) => {
+            match result {
+                Ok(ans) => {
+                    let text = match ans {
+                        dialog.MessageAnswer.Ok => "Ok"
+                        dialog.MessageAnswer.Yes => "Yes"
+                        dialog.MessageAnswer.No => "No"
+                        dialog.MessageAnswer.Cancel => "Cancel"
+                    }
+                    state.dialog_log = "Message[{key}]: {text}"
+                    state.status = "Message box answered: {text}"
+                }
+                Err(e) => {
+                    state.dialog_log = "Message[{key}] error: {e.message}"
+                    state.status = "Message box unavailable"
+                }
+            }
+        }
+    }
+}
+
+fn sample_canvas() -> gfx.Scene {
+    let mut s = gfx.scene()
+    gfx.fill_rounded_rect(s, geom.Rect { x: 4.0, y: 4.0, w: 120.0, h: 48.0 }, 8.0, gfx.Paint.Solid(color.hex(0x2563EB)))
+    return s
+}
+
+fn view(state: State) -> ui.Node<Msg> {
+    let menu = ui.menu_bar<Msg>([ui.MenuItem.Submenu { label: "File", items: [ui.MenuItem.Action { label: "Open...", message: Msg.OpenFileDialog, enabled: true }, ui.MenuItem.Action { label: "Save As...", message: Msg.SaveFileDialog, enabled: true }] }, ui.MenuItem.Action { label: "Monitors", message: Msg.RefreshMonitors, enabled: true }], ui.MenuBar { key: Some("main-menu") })
+
+    let counter_row = ui.row<Msg>([ui.button<Msg>("-", Msg.Decrement, ui.Button { key: Some("dec"), label: Some("Decrement counter"), variant: ui.Variant.Neutral }), ui.text<Msg>("Count: {state.count}", ui.Text { key: Some("count-text"), size: 18.0 }), ui.button<Msg>("+", Msg.Increment, ui.Button { key: Some("inc"), label: Some("Increment counter"), variant: ui.Variant.Primary }), ui.badge<Msg>("DPI {state.primary_scale}x", ui.Badge { key: Some("dpi-badge"), variant: ui.Variant.Neutral })], ui.Row { gap: 10.0, align: layout.Align.Center })
+
+    let radios = ui.row<Msg>([ui.radio<Msg>("Standard", state.selected_radio == 0, Msg.SelectRadio(0), ui.Radio { key: Some("radio-0") }), ui.radio<Msg>("High contrast", state.selected_radio == 1, Msg.SelectRadio(1), ui.Radio { key: Some("radio-1") })], ui.Row { gap: 14.0 })
+
+    let win_row = ui.row<Msg>([ui.button<Msg>(if state.inspector_open {
+        "Close Inspector"
+    } else {
+        "Open Inspector Window"
+    }, Msg.ToggleInspector, ui.Button { key: Some("toggle-inspector") }), ui.button<Msg>("Open Modal Window", Msg.OpenModal, ui.Button { key: Some("open-modal"), variant: ui.Variant.Neutral }), ui.button<Msg>("Refresh Monitors", Msg.RefreshMonitors, ui.Button { key: Some("refresh-monitors"), variant: ui.Variant.Ghost }), ui.button<Msg>("Theme", Msg.ToggleTheme, ui.Button { key: Some("toggle-theme"), variant: ui.Variant.Ghost })], ui.Row { gap: 8.0 })
+
+    let active_attn = attention_tag(state.modal_attention)
+    let modal_opts_row = ui.row<Msg>([ui.text<Msg>("Modal effect:", ui.Text { key: Some("modal-effect-label") }), ui.button<Msg>("None", Msg.SetModalAttention(ui.ModalAttention.None), ui.Button { key: Some("attn-none"), variant: if active_attn == 0 {
+        ui.Variant.Primary
+    } else {
+        ui.Variant.Ghost
+    } }), ui.button<Msg>("Border", Msg.SetModalAttention(ui.ModalAttention.BorderPulse), ui.Button { key: Some("attn-border"), variant: if active_attn == 1 {
+        ui.Variant.Primary
+    } else {
+        ui.Variant.Ghost
+    } }), ui.button<Msg>("Flash", Msg.SetModalAttention(ui.ModalAttention.Flash), ui.Button { key: Some("attn-flash"), variant: if active_attn == 2 {
+        ui.Variant.Primary
+    } else {
+        ui.Variant.Ghost
+    } }), ui.button<Msg>("Shake", Msg.SetModalAttention(ui.ModalAttention.Shake), ui.Button { key: Some("attn-shake"), variant: if active_attn == 3 {
+        ui.Variant.Primary
+    } else {
+        ui.Variant.Ghost
+    } }), ui.button<Msg>("Bounce", Msg.SetModalAttention(ui.ModalAttention.Bounce), ui.Button { key: Some("attn-bounce"), variant: if active_attn == 4 {
+        ui.Variant.Primary
+    } else {
+        ui.Variant.Ghost
+    } }), ui.button<Msg>(if state.dim_parent {
+        "Dim parent: On"
+    } else {
+        "Dim parent: Off"
+    }, Msg.ToggleDimParent, ui.Button { key: Some("toggle-dim-parent"), variant: if state.dim_parent {
+        ui.Variant.Primary
+    } else {
+        ui.Variant.Neutral
+    } })], ui.Row { gap: 6.0, align: layout.Align.Center })
+
+    let dialog_row = ui.row<Msg>([ui.button<Msg>("OS Open File...", Msg.OpenFileDialog, ui.Button { key: Some("os-open") }), ui.button<Msg>("OS Save File...", Msg.SaveFileDialog, ui.Button { key: Some("os-save"), variant: ui.Variant.Neutral }), ui.button<Msg>("OS Message Box...", Msg.ShowMessageDialog, ui.Button { key: Some("os-msg"), variant: ui.Variant.Neutral })], ui.Row { gap: 8.0 })
+
+    let tree_widget = ui.tree<Msg>([ui.TreeItem<Msg> { label: "Accessibility", key: Some("tree-a11y"), expanded: true, children: [ui.TreeItem<Msg> { label: "AT-SPI2 / UIA", key: Some("tree-bridge"), on_select: Some(Msg.Increment) }] }], ui.Tree { key: Some("feature-tree") })
+
+    let ed = ui.editor_field<Msg>(state.notes, ui.EditorField { key: Some("notes-input"), label: Some("Notes editor"), placeholder: "Type notes...", height: layout.Length.Pixels(54.0) })
+
+    let prog = ui.progress<Msg>(0.65, ui.Progress { key: Some("progress-bar"), label: Some("Completion progress") })
+
+    let preview = ui.canvas_view<Msg>(sample_canvas(), ui.Canvas { key: Some("preview-canvas"), label: Some("Preview canvas"), width: layout.Length.Pixels(130.0), height: layout.Length.Pixels(56.0) })
+
+    let mut body_items: [ui.Node<Msg>] = [menu, ui.text<Msg>("M8: Accessibility, Multi-Window & OS Integration", ui.Text { key: Some("title"), size: 20.0 }), counter_row, radios, prog, ed, win_row, modal_opts_row, dialog_row, tree_widget, preview, ui.text<Msg>("Monitors: {state.monitors_summary}", ui.Text { key: Some("monitors-text") }), ui.text<Msg>("Dialog: {state.dialog_log}", ui.Text { key: Some("dialog-text") }), ui.text<Msg>("Status: {state.status}", ui.Text { key: Some("status-text") })]
+
+    if state.inline_dialog_open {
+        body_items.push(ui.dialog<Msg>(ui.column<Msg>([ui.text<Msg>("Inline modal dialog"), ui.button<Msg>("Close", Msg.DismissInlineDialog, ui.Button { key: Some("inline-close") })], ui.Column { gap: 8.0 }), ui.Dialog<Msg> { key: Some("inline-dialog"), open: true, on_dismiss: Some(Msg.DismissInlineDialog) }))
+    }
+
+    match state.toast_text {
+        Some(msg) => body_items.push(ui.toast<Msg>(msg, ui.Toast<Msg> { key: Some("m8-toast"), on_dismiss: Some(Msg.DismissToast) }))
+        none => {}
+    }
+
+    if state.inspector_open {
+        let inspector_ui = ui.column<Msg>([ui.text<Msg>("Inspector (Secondary Window)", ui.Text { key: Some("inspector-title"), size: 18.0 }), ui.text<Msg>("Count: {state.count} | Scale: {state.inspector_scale}x", ui.Text { key: Some("inspector-info") }), ui.row<Msg>([ui.button<Msg>("Ping +5", Msg.InspectorPing, ui.Button { key: Some("inspector-ping"), variant: ui.Variant.Primary }), ui.button<Msg>("Close via Cmd", Msg.CloseInspectorByCmd, ui.Button { key: Some("inspector-cmd-close"), variant: ui.Variant.Neutral })], ui.Row { gap: 8.0 })], ui.Column { gap: 10.0, padding: geom.uniform_insets(16.0) })
+        body_items.push(ui.window<Msg>(inspector_ui, window.WindowOptions { title: "M8 Inspector", width: 360.0, height: 200.0 }, ui.Window<Msg> { key: Some("inspector-win"), on_close: Some(Msg.CloseInspector) }))
+    }
+
+    if state.modal_open {
+        let dim_label = if state.dim_parent {
+            "On"
+        } else {
+            "Off"
+        }
+        let modal_ui = ui.column<Msg>([ui.text<Msg>("Confirm Action (Modal Window)", ui.Text { key: Some("modal-title"), size: 18.0 }), ui.text<Msg>("Effect: {attention_label(state.modal_attention)} | Dim parent: {dim_label}"), ui.row<Msg>([ui.button<Msg>("Confirm (+10)", Msg.ConfirmModal, ui.Button { key: Some("modal-confirm"), variant: ui.Variant.Primary }), ui.button<Msg>("Cancel", Msg.CloseModal, ui.Button { key: Some("modal-cancel"), variant: ui.Variant.Neutral })], ui.Row { gap: 8.0 })], ui.Column { gap: 10.0, padding: geom.uniform_insets(16.0) })
+        body_items.push(ui.window<Msg>(modal_ui, window.WindowOptions { title: "M8 Modal", width: 360.0, height: 180.0 }, ui.Window<Msg> { key: Some("modal-win"), modal: true, modal_attention: state.modal_attention, dim_parent: state.dim_parent, on_close: Some(Msg.CloseModal) }))
+    }
+
+    return ui.column<Msg>(body_items, ui.Column { key: Some("root"), gap: 8.0, padding: geom.uniform_insets(14.0), align: layout.Align.Stretch })
+}
+
+fn check_role_button(role: ui.A11yRole) -> bool {
+    return match role {
+        ui.A11yRole.Button => true
+        _ => false
+    }
+}
+
+fn check_role_radio(role: ui.A11yRole) -> bool {
+    return match role {
+        ui.A11yRole.RadioButton => true
+        _ => false
+    }
+}
+
+fn check_role_text_input(role: ui.A11yRole) -> bool {
+    return match role {
+        ui.A11yRole.TextInput => true
+        _ => false
+    }
+}
+
+fn check_role_progress(role: ui.A11yRole) -> bool {
+    return match role {
+        ui.A11yRole.ProgressBar => true
+        _ => false
+    }
+}
+
+fn check_role_tree_item(role: ui.A11yRole) -> bool {
+    return match role {
+        ui.A11yRole.TreeItem => true
+        _ => false
+    }
+}
+
+fn check_role_canvas(role: ui.A11yRole) -> bool {
+    return match role {
+        ui.A11yRole.Canvas => true
+        _ => false
+    }
+}
+
+fn check_role_dialog(role: ui.A11yRole) -> bool {
+    return match role {
+        ui.A11yRole.Dialog => true
+        _ => false
+    }
+}
+
+fn check_role_alert(role: ui.A11yRole) -> bool {
+    return match role {
+        ui.A11yRole.Alert => true
+        _ => false
+    }
+}
+
+fn run_smoke() -> Result<(), error.GuiError> {
+    let mut state = initial_state()
+    state.inline_dialog_open = true
+    state.toast_text = Some("Saved successfully")
+    // 1. Accessibility tree completeness: every widget has a role and non-empty name.
+    let mut rt = gui.mount_view<Msg>(view(state), geom.Size { w: 860.0, h: 720.0 }, style.ThemeMode.Light)?
+    let tree = testing.a11y_tree_view<Msg>(rt)
+    if tree.nodes.len < 15 {
+        return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 1: expected >= 15 a11y nodes, got {tree.nodes.len}" })
+    }
+    for node in tree.nodes {
+        if node.name == "" {
+            return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 1: found a11y node with empty name (id={node.id})" })
+        }
+    }
+    // 2. Semantic roles, values, and states across widgets & overlays.
+    let inc_node = testing.a11y_find_view<Msg>(rt, "inc") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 2: missing inc button a11y node" })
+    if not check_role_button(inc_node.role) or inc_node.name != "Increment counter" or not inc_node.state.focusable {
+        return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 2: inc button role/name/focusable mismatch" })
+    }
+    let radio_node = testing.a11y_find_view<Msg>(rt, "radio-0") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 2: missing radio-0 a11y node" })
+    if not check_role_radio(radio_node.role) or (radio_node.state.checked ?? false) != true {
+        return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 2: radio-0 checked state mismatch" })
+    }
+    let ed_node = testing.a11y_find_view<Msg>(rt, "notes-input") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 2: missing notes-input a11y node" })
+    if not check_role_text_input(ed_node.role) or ed_node.value != "Accessible text input" or not ed_node.state.multiline {
+        return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 2: editor a11y role/value/multiline mismatch" })
+    }
+    let prog_node = testing.a11y_find_view<Msg>(rt, "progress-bar") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 2: missing progress-bar a11y node" })
+    if not check_role_progress(prog_node.role) or prog_node.value != "65%" or not prog_node.state.readonly {
+        return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 2: progress a11y mismatch" })
+    }
+    let tree_item = testing.a11y_find_view<Msg>(rt, "tree-a11y") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 2: missing tree-a11y node" })
+    if not check_role_tree_item(tree_item.role) or (tree_item.state.expanded ?? false) != true {
+        return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 2: tree item expanded state mismatch" })
+    }
+    let canvas_node = testing.a11y_find_view<Msg>(rt, "preview-canvas") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 2: missing preview-canvas node" })
+    if not check_role_canvas(canvas_node.role) {
+        return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 2: canvas a11y role mismatch" })
+    }
+    let dlg_node = testing.a11y_find_view<Msg>(rt, "inline-dialog") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 2: missing inline-dialog node" })
+    if not check_role_dialog(dlg_node.role) or not dlg_node.state.modal {
+        return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 2: inline dialog modal state mismatch" })
+    }
+    let toast_node = testing.a11y_find_view<Msg>(rt, "m8-toast") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 2: missing toast node" })
+    if not check_role_alert(toast_node.role) or toast_node.name != "Saved successfully" {
+        return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 2: toast alert a11y mismatch" })
+    }
+    // 3. Focus tracking in A11yTree and native A11y bridge sync.
+    state.inline_dialog_open = false
+    state.toast_text = none
+    gui.update_view<Msg>(rt, view(state), cmd.focus<Msg>("inc"))?
+    let focused_tree = testing.a11y_tree_view<Msg>(rt)
+    let focused_id = focused_tree.focused_id ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 3: expected focused_id after cmd.focus" })
+    let focused_inc = ui.a11y_find_by_id<Msg>(rt.frame, focused_id) ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 3: focused_id not found in tree" })
+    if (focused_inc.key ?? "") != "inc" or not focused_inc.state.focused {
+        return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 3: focused a11y node was not inc" })
+    }
+    let _ = testing.press_key_view<Msg>(rt, event.Key.Tab)?
+    let after_tab = testing.a11y_tree_view<Msg>(rt)
+    if after_tab.focused_id == focused_tree.focused_id {
+        return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 3: Tab did not move a11y focus" })
+    }
+    // 4. Native A11y bridge store synchronization.
+    let virtual_primary = testing.virtual_window_id(9001)
+    gui.sync_a11y<Msg>(virtual_primary, rt)?
+    let native_count = gui.a11y_native_node_count(virtual_primary)
+    let native_focus = gui.a11y_native_focused_node(virtual_primary)
+    if native_count != i64(after_tab.nodes.len) or native_focus != (after_tab.focused_id ?? 0) {
+        return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 4: native a11y store mismatch (count={native_count}, focus={native_focus})" })
+    }
+    let backend_name = gui.a11y_backend_name()
+    if backend_name == "" {
+        return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 4: empty a11y backend name" })
+    }
+    // 5. Headless MultiWindow: secondary ui.window open, event routing, on_close, and cmd.close_window.
+    let mut mgr = gui.mount_multi_view<Msg>(virtual_primary, view(state), geom.Size { w: 860.0, h: 720.0 }, true, style.ThemeMode.Light)?
+    if mgr.children.len != 0 {
+        return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 5: expected 0 child windows initially" })
+    }
+    state.inspector_open = true
+    gui.update_multi_view<Msg>(mgr, view(state), cmd.empty<Msg>())?
+    let insp_id = gui.find_child_window<Msg>(mgr, "inspector-win") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 5: inspector child window did not open" })
+    // Click inside secondary window using its layout coordinates.
+    let ping_info = testing.find_view<Msg>(mgr.children[0].runtime, "inspector-ping") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 5: missing inspector-ping button" })
+    let ping_pt = geom.Point { x: ping_info.bounds.x + ping_info.bounds.w / 2.0, y: ping_info.bounds.y + ping_info.bounds.h / 2.0 }
+    let r_ping = gui.handle_multi_event<Msg>(mgr, event.Event.Pointer(event.PointerEvent { window: insp_id, id: 1, device: event.PointerDevice.Mouse, action: event.PointerAction.Up, position: ping_pt, button: Some(event.PointerButton.Primary) }))?
+    if r_ping.messages.len != 1 {
+        return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 5: secondary window click did not deliver message" })
+    }
+    let (s_after_ping, _) = update(state, r_ping.messages[0], Some(mgr))
+    state = s_after_ping
+    if state.count != 5 {
+        return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 5: expected count=5 after inspector ping, got {state.count}" })
+    }
+    // CloseRequested on secondary window emits on_close message without exiting primary app.
+    let r_close = gui.handle_multi_event<Msg>(mgr, event.Event.Window(event.WindowEvent.CloseRequested(insp_id)))?
+    if r_close.exit or r_close.messages.len != 1 {
+        return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 5: secondary CloseRequested should emit on_close without exit" })
+    }
+    // 6. Per-window DPI ScaleChanged routing (independent scales for primary and secondary windows).
+    let r_s1 = gui.handle_multi_event<Msg>(mgr, event.Event.Window(event.WindowEvent.ScaleChanged { window: virtual_primary, scale: 2.0 }))?
+    let r_s2 = gui.handle_multi_event<Msg>(mgr, event.Event.Window(event.WindowEvent.ScaleChanged { window: insp_id, scale: 1.5 }))?
+    if not r_s1.redraw or not r_s2.redraw or gui.view_scale<Msg>(mgr.primary) != 2.0 or (gui.child_scale<Msg>(mgr, "inspector-win") ?? 0.0) != 1.5 {
+        return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 6: per-window DPI scale tracking failed" })
+    }
+    // 7. cmd.close_window closes targeted secondary window.
+    let (s_closed, close_cmd) = update(state, Msg.CloseInspectorByCmd, Some(mgr))
+    state = s_closed
+    gui.update_multi_view<Msg>(mgr, view(state), close_cmd)?
+    if mgr.children.len != 0 {
+        return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 7: cmd.close_window did not close inspector" })
+    }
+    // 8. Modal secondary window blocks primary window input while allowing modal child input.
+    state.modal_open = true
+    gui.update_multi_view<Msg>(mgr, view(state), cmd.empty<Msg>())?
+    if not gui.has_modal_child<Msg>(mgr) {
+        return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 8: expected active modal child window" })
+    }
+    let inc_info = testing.find_view<Msg>(mgr.primary, "inc") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 8: missing inc button" })
+    let inc_pt = geom.Point { x: inc_info.bounds.x + inc_info.bounds.w / 2.0, y: inc_info.bounds.y + inc_info.bounds.h / 2.0 }
+    let blocked = gui.handle_multi_event<Msg>(mgr, event.Event.Pointer(event.PointerEvent { window: virtual_primary, id: 1, device: event.PointerDevice.Mouse, action: event.PointerAction.Up, position: inc_pt, button: Some(event.PointerButton.Primary) }))?
+    if blocked.messages.len != 0 {
+        return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 8: primary window input was not blocked by modal child" })
+    }
+    let modal_id = gui.find_child_window<Msg>(mgr, "modal-win") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 8: missing modal-win" })
+    let conf_info = testing.find_view<Msg>(mgr.children[0].runtime, "modal-confirm") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 8: missing modal-confirm" })
+    let conf_pt = geom.Point { x: conf_info.bounds.x + conf_info.bounds.w / 2.0, y: conf_info.bounds.y + conf_info.bounds.h / 2.0 }
+    let modal_click = gui.handle_multi_event<Msg>(mgr, event.Event.Pointer(event.PointerEvent { window: modal_id, id: 1, device: event.PointerDevice.Mouse, action: event.PointerAction.Up, position: conf_pt, button: Some(event.PointerButton.Primary) }))?
+    if modal_click.messages.len != 1 {
+        return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 8: modal child click failed" })
+    }
+    let (s_confirmed, _) = update(state, modal_click.messages[0], Some(mgr))
+    state = s_confirmed
+    gui.update_multi_view<Msg>(mgr, view(state), cmd.empty<Msg>())?
+    if gui.has_modal_child<Msg>(mgr) or state.count != 15 {
+        return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 8: modal confirmation failed" })
+    }
+    // 9. OS dialog validation (embedded NUL rejected, closed parent rejected).
+    let bad_open = dialog.open_files(none, dialog.OpenOptions { title: "Bad\0Title" })
+    match bad_open {
+        Err(e) => match e.kind {
+            error.ErrorKind.InvalidArgument => {}
+            _ => return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 9: expected InvalidArgument for NUL title" })
+        }
+        Ok(_) => return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 9: NUL title unexpectedly succeeded" })
+    }
+    let closed_parent = testing.virtual_window_id(999999)
+    let bad_msg = dialog.show_message(Some(closed_parent), dialog.MessageOptions { title: "Closed", message: "Test" })
+    match bad_msg {
+        Err(e) => match e.kind {
+            error.ErrorKind.WindowClosed => {}
+            _ => return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 9: expected WindowClosed for nonexistent parent" })
+        }
+        Ok(_) => return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 9: closed parent unexpectedly succeeded" })
+    }
+    // Verify dialog command queueing & draining via run_pending_dialogs with closed parent (deterministic, non-interactive).
+    let mut dlg_rt = gui.mount_view<Msg>(view(state), geom.Size { w: 400.0, h: 300.0 }, style.ThemeMode.Light)?
+    gui.update_view<Msg>(dlg_rt, view(state), cmd.batch<Msg>([cmd.request_open_files<Msg>("k1"), cmd.request_save_file<Msg>("k2"), cmd.request_show_message<Msg>("k3")]))?
+    let outcomes = gui.run_pending_dialogs<Msg>(dlg_rt, Some(closed_parent))
+    if outcomes.len != 3 {
+        return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 9: expected 3 queued dialog outcomes, got {outcomes.len}" })
+    }
+    // 10. Monitor enumeration and live native multi-window smoke (if display server is available).
+    let mut live_note = "headless (no display)"
+    match window.monitors() {
+        Ok(list) => {
+            let mut has_primary = false
+            for m in list {
+                if m.name == "" or m.scale <= 0.0 or m.bounds.w < 0.0 or m.bounds.h < 0.0 {
+                    return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 10: invalid monitor entry '{m.name}'" })
+                }
+                if m.primary {
+                    has_primary = true
+                }
+            }
+            if list.len > 0 and not has_primary {
+                return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 10: no primary monitor flagged" })
+            }
+            // Live native primary + secondary/modal window open, resize, present, a11y sync, and close.
+            let p_id = window.open(window.WindowOptions { title: "M8 Live Primary", width: 320.0, height: 220.0, visible: true })?
+            let mut live_state = initial_state()
+            live_state.modal_open = true
+            let mut live_mgr = gui.mount_multi_view<Msg>(p_id, view(live_state), geom.Size { w: 320.0, h: 220.0 }, false, style.ThemeMode.Light)?
+            let c_id = gui.find_child_window<Msg>(live_mgr, "modal-win") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 10: live modal child window failed to open" })
+            if window.same_id(p_id, c_id) {
+                return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 10: child window ID collided with primary" })
+            }
+            let p_scale = window.scale_factor(p_id)?
+            let c_scale = window.scale_factor(c_id)?
+            if p_scale <= 0.0 or c_scale <= 0.0 {
+                return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 10: invalid native scale factor" })
+            }
+            // Immediate present before configure must succeed cleanly, then resize modal across tiny and large sizes.
+            gui.present_multi<Msg>(live_mgr)?
+            let resize_targets = [geom.Size { w: 480.0, h: 260.0 }, geom.Size { w: 120.0, h: 80.0 }, geom.Size { w: 60.0, h: 40.0 }, geom.Size { w: 620.0, h: 360.0 }, geom.Size { w: 360.0, h: 180.0 }]
+            for sz in resize_targets {
+                window.set_size(c_id, sz)?
+                let mut drained: i64 = 0
+                while drained < 16 {
+                    match event.poll()? {
+                        Some(ev) => {
+                            let _ = gui.handle_multi_event<Msg>(live_mgr, ev)?
+                            drained += 1
+                        }
+                        none => {
+                            drained = 16
+                        }
+                    }
+                }
+                gui.present_multi<Msg>(live_mgr)?
+            }
+            // Exercise live parent dimming and all modal attention render paths on active backend (GPU/CPU).
+            live_state.dim_parent = true
+            let live_effects = [ui.ModalAttention.BorderPulse, ui.ModalAttention.Flash, ui.ModalAttention.Shake, ui.ModalAttention.Bounce]
+            for eff in live_effects {
+                live_state.modal_attention = eff
+                gui.update_multi_view<Msg>(live_mgr, view(live_state), cmd.empty<Msg>())?
+                let _ = gui.handle_multi_event<Msg>(live_mgr, event.Event.Pointer(event.PointerEvent { window: p_id, id: 1, device: event.PointerDevice.Mouse, action: event.PointerAction.Down, position: geom.Point { x: 20.0, y: 20.0 }, button: Some(event.PointerButton.Primary) }))?
+                let _ = gui.advance_multi<Msg>(live_mgr, time.ms(60))?
+                gui.present_multi<Msg>(live_mgr)?
+            }
+            if gui.a11y_native_node_count(p_id) <= 0 or gui.a11y_native_node_count(c_id) <= 0 {
+                return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 10: live a11y sync failed" })
+            }
+            gui.close_multi<Msg>(live_mgr)
+            window.close(p_id)?
+            live_note = "live ({list.len} monitor(s), primary_scale={p_scale}x, a11y={backend_name})"
+        }
+        Err(e) => match e.kind {
+            error.ErrorKind.Unavailable => {}
+            _ => return Err(e)
+        }
+    }
+    // 11. Modal attention animation lifecycle and optional parent dimming.
+    state.modal_open = true
+    state.modal_attention = ui.ModalAttention.Flash
+    state.dim_parent = true
+    gui.update_multi_view<Msg>(mgr, view(state), cmd.empty<Msg>())?
+    if not gui.should_dim_parent<Msg>(mgr) or gui.has_modal_attention<Msg>(mgr) {
+        return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 11: expected dim_parent=true and idle attention initially" })
+    }
+    let blocked_down = gui.handle_multi_event<Msg>(mgr, event.Event.Pointer(event.PointerEvent { window: virtual_primary, id: 1, device: event.PointerDevice.Mouse, action: event.PointerAction.Down, position: inc_pt, button: Some(event.PointerButton.Primary) }))?
+    if blocked_down.messages.len != 0 or not blocked_down.redraw or not gui.has_modal_attention<Msg>(mgr) or gui.multi_next_frame_timeout<Msg>(mgr) == none {
+        return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 11: blocked parent pointer down did not trigger modal attention" })
+    }
+    let adv1 = gui.advance_multi<Msg>(mgr, time.ms(130))?
+    if not adv1.redraw or not gui.has_modal_attention<Msg>(mgr) {
+        return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 11: modal attention should remain active at 130ms" })
+    }
+    let adv2 = gui.advance_multi<Msg>(mgr, time.ms(150))?
+    if not adv2.redraw or gui.has_modal_attention<Msg>(mgr) or gui.multi_next_frame_timeout<Msg>(mgr) != none {
+        return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 11: modal attention did not settle after 280ms" })
+    }
+    state.modal_attention = ui.ModalAttention.None
+    state.dim_parent = false
+    gui.update_multi_view<Msg>(mgr, view(state), cmd.empty<Msg>())?
+    if gui.should_dim_parent<Msg>(mgr) {
+        return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 11: dim_parent=false did not clear parent dimming" })
+    }
+    let blocked_none = gui.handle_multi_event<Msg>(mgr, event.Event.Pointer(event.PointerEvent { window: virtual_primary, id: 1, device: event.PointerDevice.Mouse, action: event.PointerAction.Down, position: inc_pt, button: Some(event.PointerButton.Primary) }))?
+    if blocked_none.redraw or gui.has_modal_attention<Msg>(mgr) or gui.multi_next_frame_timeout<Msg>(mgr) != none {
+        return Err(error.GuiError { kind: error.ErrorKind.Other, message: "smoke 11: ModalAttention.None unexpectedly started attention animation" })
+    }
+    state.modal_open = false
+    gui.update_multi_view<Msg>(mgr, view(state), cmd.empty<Msg>())?
+
+    println("M8 smoke passed: 11 checks OK ({tree.nodes.len} a11y nodes, {live_note})")
+    return Ok(())
+}
+
+fn process_multi_event(primary_id: window.WindowId, state: mut State, manager: mut gui.MultiWindow<Msg>, current: event.Event) -> Result<(bool, bool), error.GuiError> {
+    let mut reaction = gui.handle_multi_event<Msg>(manager, current)?
+    let mut exit = reaction.exit
+    let mut redraw = reaction.redraw
+    let a11y_r = gui.poll_multi_a11y<Msg>(manager)?
+    for m in a11y_r.messages {
+        reaction.messages.push(m)
+    }
+    if a11y_r.redraw {
+        redraw = true
+    }
+    let p_scale = gui.view_scale<Msg>(manager.primary)
+    let i_scale = gui.child_scale<Msg>(manager, "inspector-win") ?? state.inspector_scale
+    if p_scale != state.primary_scale or i_scale != state.inspector_scale {
+        state.primary_scale = p_scale
+        state.inspector_scale = i_scale
+        gui.update_multi_view<Msg>(manager, view(state), cmd.empty<Msg>())?
+        redraw = true
+    }
+    if reaction.messages.len > 0 {
+        let mut cmds: [cmd.Cmd<Msg>] = []
+        for m in reaction.messages {
+            let (next_state, c) = update(state, m, Some(manager))
+            state = next_state
+            cmds.push(c)
+        }
+        gui.update_multi_view<Msg>(manager, view(state), cmd.batch<Msg>(cmds))?
+        let mut primary_rt = manager.primary
+        let outcomes = gui.run_pending_dialogs<Msg>(primary_rt, Some(primary_id))
+        manager.primary = primary_rt
+        if outcomes.len > 0 {
+            for outcome in outcomes {
+                apply_dialog_outcome(state, outcome)
+            }
+            gui.update_multi_view<Msg>(manager, view(state), cmd.empty<Msg>())?
+        }
+        redraw = true
+    }
+    return Ok((exit, redraw))
+}
+
+fn run_interactive() -> Result<(), error.GuiError> {
+    let opts = window.WindowOptions { title: "Avocet GUI — M8 Integration", width: 880.0, height: 740.0 }
+    let primary_id = window.open(opts)?
+    let mut state = initial_state()
+    state.primary_scale = window.scale_factor(primary_id)?
+    let mut manager = gui.mount_multi_view<Msg>(primary_id, view(state), geom.Size { w: opts.width, h: opts.height }, false, style.ThemeMode.System)?
+    gui.present_multi<Msg>(manager)?
+
+    let mut running = true
+    let mut last_tick = time.now()
+    let mut was_pending = false
+    while running {
+        let mut redraw = false
+        let timeout = gui.multi_next_frame_timeout<Msg>(manager)
+        match event.wait(timeout)? {
+            Some(current) => {
+                let (should_exit, need_draw) = process_multi_event(primary_id, state, manager, current)?
+                if should_exit {
+                    running = false
+                }
+                if need_draw {
+                    redraw = true
+                }
+                let mut draining = true
+                while running and draining {
+                    match event.poll()? {
+                        Some(next) => {
+                            let (exit2, draw2) = process_multi_event(primary_id, state, manager, next)?
+                            if exit2 {
+                                running = false
+                            }
+                            if draw2 {
+                                redraw = true
+                            }
+                        }
+                        none => {
+                            draining = false
+                        }
+                    }
+                }
+            }
+            none => {}
+        }
+        if running {
+            if gui.poll_modal_attention<Msg>(manager) {
+                redraw = true
+            }
+            let now_pending = gui.multi_next_frame_timeout<Msg>(manager) != none
+            if now_pending and not was_pending {
+                last_tick = time.now()
+            } else if now_pending {
+                let elapsed_ms = last_tick.elapsed().as_millis()
+                if elapsed_ms >= 8 {
+                    let clamped_ms = if elapsed_ms > 50 {
+                        50
+                    } else {
+                        elapsed_ms
+                    }
+                    last_tick = time.now()
+                    let anim_r = gui.advance_multi<Msg>(manager, time.ms(clamped_ms))?
+                    if anim_r.redraw {
+                        redraw = true
+                    }
+                    if anim_r.messages.len > 0 {
+                        let mut cmds: [cmd.Cmd<Msg>] = []
+                        for m in anim_r.messages {
+                            let (next_state, c) = update(state, m, Some(manager))
+                            state = next_state
+                            cmds.push(c)
+                        }
+                        gui.update_multi_view<Msg>(manager, view(state), cmd.batch<Msg>(cmds))?
+                        redraw = true
+                    }
+                }
+            } else {
+                last_tick = time.now()
+            }
+            was_pending = gui.multi_next_frame_timeout<Msg>(manager) != none
+            if redraw {
+                gui.present_multi<Msg>(manager)?
+            }
+        }
+    }
+    gui.close_multi<Msg>(manager)
+    window.close(primary_id)?
+    return Ok(())
+}
+
+pub fn main() -> i32 {
+    let mut smoke = false
+    for arg in env.args() {
+        if arg == "--smoke" {
+            smoke = true
+        }
+    }
+    let result = if smoke {
+        run_smoke()
+    } else {
+        run_interactive()
+    }
+    match result {
+        Ok(_) => return 0
+        Err(e) => {
+            io.eprintln("m8 error: {e.message}")
+            return 1
+        }
+    }
+}

@@ -2,14 +2,18 @@ use anim
 use clipboard
 use cmd
 use color
+use dialog
 use error
 use event
 use geom
+use gfx
 use layout
+use native_status
 use std.time
 use style
 use ui
 use window
+use c "avogui.h" as native
 
 /// A declarative application and its initial window options.
 pub struct App<S, M> {
@@ -68,6 +72,22 @@ pub struct Runtime<M> {
     canvas_capture: CanvasCapture? = none
     anim_entries: [AnimEntry] = []
     toast_timers: [ToastElapsed] = []
+    scale: f32 = 1.0
+    close_requests: [window.WindowId] = []
+    pending_dialogs: [PendingDialog] = []
+}
+
+enum PendingDialog {
+    OpenFiles(str, dialog.OpenOptions)
+    SaveFile(str, dialog.SaveOptions)
+    ShowMessage(str, dialog.MessageOptions)
+}
+
+/// Result returned when an OS dialog command finishes executing.
+pub enum DialogOutcome {
+    Files(str, Result<[str]?, error.GuiError>)
+    Saved(str, Result<str?, error.GuiError>)
+    Message(str, Result<dialog.MessageAnswer, error.GuiError>)
 }
 
 struct PendingDrag {
@@ -287,6 +307,18 @@ pub fn update_view<M>(runtime: mut Runtime<M>, view: ui.Node<M>, command: cmd.Cm
             cmd.Effect.Theme(mode) => {
                 runtime.theme_mode = mode
                 runtime.theme = none
+            }
+            cmd.Effect.CloseWindow(wid) => {
+                runtime.close_requests.push(wid)
+            }
+            cmd.Effect.OpenFiles(key, opts) => {
+                runtime.pending_dialogs.push(PendingDialog.OpenFiles(key, opts))
+            }
+            cmd.Effect.SaveFile(key, opts) => {
+                runtime.pending_dialogs.push(PendingDialog.SaveFile(key, opts))
+            }
+            cmd.Effect.ShowMessage(key, opts) => {
+                runtime.pending_dialogs.push(PendingDialog.ShowMessage(key, opts))
             }
         }
     }
@@ -791,6 +823,12 @@ pub fn handle_view_event<M>(runtime: mut Runtime<M>, id: window.WindowId, curren
         event.Event.Window(event.WindowEvent.RedrawRequested(target)) => {
             return Ok(Reaction<M> { redraw: target.value == id.value })
         }
+        event.Event.Window(event.WindowEvent.ScaleChanged { window: target, scale: scale }) => {
+            if target.value == id.value and scale > 0.0 and runtime.scale != scale {
+                runtime.scale = scale
+                return Ok(Reaction<M> { redraw: true })
+            }
+        }
         event.Event.Window(event.WindowEvent.Unfocused(target)) if target.value == id.value => {
             let redraw = dragging<M>(runtime) or runtime.menu != none or runtime.context_menu != none or runtime.scrollbar_drag != none or runtime.split_drag != none or runtime.col_drag != none or runtime.canvas_capture != none
             clear_captures<M>(runtime)
@@ -1004,6 +1042,796 @@ pub fn handle_view_event<M>(runtime: mut Runtime<M>, id: window.WindowId, curren
             }
         }
         _ => {}
+    }
+    return Ok(Reaction<M> {})
+}
+
+/// Returns the last observed DPI scale factor for a view runtime.
+pub fn view_scale<M>(runtime: Runtime<M>) -> f32 {
+    return runtime.scale
+}
+
+/// Drains pending cmd.close_window requests recorded during update_view.
+pub fn take_close_requests<M>(runtime: mut Runtime<M>) -> [window.WindowId] {
+    let out = runtime.close_requests
+    runtime.close_requests = []
+    return out
+}
+
+/// Executes queued OS dialog commands (open_files, save_file, show_message) and returns their outcomes.
+pub fn run_pending_dialogs<M>(runtime: mut Runtime<M>, parent: window.WindowId?) -> [DialogOutcome] {
+    let queued = runtime.pending_dialogs
+    runtime.pending_dialogs = []
+    let mut outcomes: [DialogOutcome] = []
+    for item in queued {
+        match item {
+            PendingDialog.OpenFiles(key, opts) => {
+                outcomes.push(DialogOutcome.Files(key, dialog.open_files(parent, opts)))
+            }
+            PendingDialog.SaveFile(key, opts) => {
+                outcomes.push(DialogOutcome.Saved(key, dialog.save_file(parent, opts)))
+            }
+            PendingDialog.ShowMessage(key, opts) => {
+                outcomes.push(DialogOutcome.Message(key, dialog.show_message(parent, opts)))
+            }
+        }
+    }
+    return outcomes
+}
+
+fn native_a11y_role(role: ui.A11yRole) -> i32 {
+    return match role {
+        ui.A11yRole.Window => native.AG_A11Y_ROLE_WINDOW
+        ui.A11yRole.Panel => native.AG_A11Y_ROLE_PANEL
+        ui.A11yRole.Text => native.AG_A11Y_ROLE_TEXT
+        ui.A11yRole.Image => native.AG_A11Y_ROLE_IMAGE
+        ui.A11yRole.Button => native.AG_A11Y_ROLE_BUTTON
+        ui.A11yRole.CheckBox => native.AG_A11Y_ROLE_CHECKBOX
+        ui.A11yRole.RadioButton => native.AG_A11Y_ROLE_RADIO
+        ui.A11yRole.TextInput => native.AG_A11Y_ROLE_TEXT_INPUT
+        ui.A11yRole.ProgressBar => native.AG_A11Y_ROLE_PROGRESS
+        ui.A11yRole.Separator => native.AG_A11Y_ROLE_SEPARATOR
+        ui.A11yRole.TabList => native.AG_A11Y_ROLE_TAB_LIST
+        ui.A11yRole.Tab => native.AG_A11Y_ROLE_TAB
+        ui.A11yRole.Tree => native.AG_A11Y_ROLE_TREE
+        ui.A11yRole.TreeItem => native.AG_A11Y_ROLE_TREE_ITEM
+        ui.A11yRole.MenuBar => native.AG_A11Y_ROLE_MENU_BAR
+        ui.A11yRole.Menu => native.AG_A11Y_ROLE_MENU
+        ui.A11yRole.MenuItem => native.AG_A11Y_ROLE_MENU_ITEM
+        ui.A11yRole.Dialog => native.AG_A11Y_ROLE_DIALOG
+        ui.A11yRole.Tooltip => native.AG_A11Y_ROLE_TOOLTIP
+        ui.A11yRole.Alert => native.AG_A11Y_ROLE_ALERT
+        ui.A11yRole.List => native.AG_A11Y_ROLE_LIST
+        ui.A11yRole.ListItem => native.AG_A11Y_ROLE_LIST_ITEM
+        ui.A11yRole.Table => native.AG_A11Y_ROLE_TABLE
+        ui.A11yRole.Canvas => native.AG_A11Y_ROLE_CANVAS
+        ui.A11yRole.ScrollArea => native.AG_A11Y_ROLE_SCROLL_AREA
+        ui.A11yRole.Group => native.AG_A11Y_ROLE_GROUP
+    }
+}
+
+fn native_a11y_flags(st: ui.A11yState) -> u32 {
+    let mut flags: u32 = 0
+    if st.enabled {
+        flags = flags + u32(native.AG_A11Y_STATE_ENABLED)
+    }
+    if st.focusable {
+        flags = flags + u32(native.AG_A11Y_STATE_FOCUSABLE)
+    }
+    if st.focused {
+        flags = flags + u32(native.AG_A11Y_STATE_FOCUSED)
+    }
+    if st.selected {
+        flags = flags + u32(native.AG_A11Y_STATE_SELECTED)
+    }
+    match st.checked {
+        Some(val) => {
+            flags = flags + u32(native.AG_A11Y_STATE_CHECKABLE)
+            if val {
+                flags = flags + u32(native.AG_A11Y_STATE_CHECKED)
+            }
+        }
+        none => {}
+    }
+    match st.expanded {
+        Some(val) => {
+            flags = flags + u32(native.AG_A11Y_STATE_EXPANDABLE)
+            if val {
+                flags = flags + u32(native.AG_A11Y_STATE_EXPANDED)
+            }
+        }
+        none => {}
+    }
+    if st.modal {
+        flags = flags + u32(native.AG_A11Y_STATE_MODAL)
+    }
+    if st.readonly {
+        flags = flags + u32(native.AG_A11Y_STATE_READONLY)
+    }
+    if st.multiline {
+        flags = flags + u32(native.AG_A11Y_STATE_MULTILINE)
+    }
+    return flags
+}
+
+/// Synchronizes a runtime's composed accessibility tree with the native UIA / AT-SPI2 bridge.
+pub fn sync_a11y<M>(id: window.WindowId, runtime: Runtime<M>) -> Result<(), error.GuiError> {
+    let tree = ui.a11y_tree<M>(runtime.frame)
+    native_status.checked(ffi {
+        native.ag_a11y_begin(id.value)
+    }, "a11y begin")?
+    for node in tree.nodes {
+        let name = node.name.replace("\0", "")
+        let value = node.value.replace("\0", "")
+        native_status.checked(ffi {
+            native.ag_a11y_push_node(id.value, i32(node.id), i32(node.parent), native_a11y_role(node.role), name.as_c_str(), value.as_c_str(), node.bounds.x, node.bounds.y, node.bounds.w, node.bounds.h, native_a11y_flags(node.state))
+        }, "a11y push")?
+    }
+    let focused_id = i32(tree.focused_id ?? 0)
+    return native_status.checked(ffi {
+        native.ag_a11y_commit(id.value, focused_id)
+    }, "a11y commit")
+}
+
+/// Polls and dispatches one pending screen-reader action (Invoke or SetFocus) for a window.
+pub fn poll_a11y_action<M>(runtime: mut Runtime<M>, id: window.WindowId) -> Result<Reaction<M>, error.GuiError> {
+    let mut node_id: i32 = 0
+    let mut action: i32 = 0
+    let has = ffi {
+        native.ag_a11y_poll_action(id.value, ffi.addr_of(node_id), ffi.addr_of(action))
+    }
+    if has <= 0 {
+        return Ok(Reaction<M> {})
+    }
+    let node = ui.a11y_find_by_id<M>(runtime.frame, i64(node_id)) ?? return Ok(Reaction<M> {})
+    if action == native.AG_A11Y_ACTION_INVOKE {
+        match ui.click_identity<M>(runtime.frame, node.identity) {
+            Some(input) => return activate_view<M>(runtime, input)
+            none => {}
+        }
+    } else if action == native.AG_A11Y_ACTION_FOCUS {
+        match ui.focus_identity<M>(runtime.frame, node.identity) {
+            Some(target) => {
+                if runtime.focus != Some(target) {
+                    runtime.focus = Some(target)
+                    rebuild<M>(runtime)?
+                    return Ok(Reaction<M> { redraw: true })
+                }
+            }
+            none => {}
+        }
+    }
+    return Ok(Reaction<M> {})
+}
+
+/// Returns the active native accessibility bridge name ("uia", "at-spi2", "at-spi2 (offline)", or "none").
+pub fn a11y_backend_name() -> str {
+    return match ffi {
+        native.ag_a11y_backend_name()
+    } {
+        Some(ptr) => ffi.c_str_view(ptr).to_owned()
+        none => "none"
+    }
+}
+
+/// Returns the number of accessibility nodes currently committed to the native bridge for a window.
+pub fn a11y_native_node_count(id: window.WindowId) -> i64 {
+    return i64(ffi {
+        native.ag_a11y_node_count(id.value)
+    })
+}
+
+/// Returns the focused accessibility node ID currently committed to the native bridge for a window.
+pub fn a11y_native_focused_node(id: window.WindowId) -> i64 {
+    return i64(ffi {
+        native.ag_a11y_focused_node(id.value)
+    })
+}
+
+/// One active secondary window reconciled from a declarative ui.window node.
+pub struct ChildWindow<M> {
+    pub identity: str
+    pub key: str?
+    pub id: window.WindowId
+    pub runtime: Runtime<M>
+    pub modal: bool
+    pub modal_attention: ui.ModalAttention = ui.ModalAttention.Flash
+    pub dim_parent: bool = false
+    pub visible: bool
+    pub title: str
+    pub on_close: M?
+    attention_active: bool = false
+    attention_elapsed_ns: i64 = 0
+}
+
+/// Multi-window view runtime coordinating a primary window and declarative ui.window children.
+pub struct MultiWindow<M> {
+    pub primary_id: window.WindowId
+    pub primary: Runtime<M>
+    pub children: [ChildWindow<M>]
+    pub headless: bool = false
+    next_virtual_id: i64 = 1000
+    theme_mode: style.ThemeMode
+    theme: style.Theme?
+}
+
+fn find_child_index<M>(children: [ChildWindow<M>], identity: str) -> i64 {
+    let mut i: i64 = 0
+    while i < i64(children.len) {
+        if children[i].identity == identity {
+            return i
+        }
+        i += 1
+    }
+    return -1
+}
+
+fn reconcile_children<M>(manager: mut MultiWindow<M>) -> Result<(), error.GuiError> {
+    let specs = ui.secondary_windows<M>(manager.primary.frame)
+    let mut kept: [ChildWindow<M>] = []
+    let mut kept_ids: [str] = []
+    for spec in specs {
+        let existing_idx = find_child_index<M>(manager.children, spec.identity)
+        if existing_idx >= 0 {
+            let mut child = manager.children[existing_idx]
+            child.modal = spec.modal
+            child.modal_attention = spec.modal_attention
+            child.dim_parent = spec.dim_parent
+            child.on_close = spec.on_close
+            if not manager.headless {
+                if child.title != spec.options.title {
+                    window.set_title(child.id, spec.options.title)?
+                    child.title = spec.options.title
+                }
+                if child.visible != spec.visible {
+                    window.set_visible(child.id, spec.visible)?
+                    child.visible = spec.visible
+                }
+            } else {
+                child.title = spec.options.title
+                child.visible = spec.visible
+            }
+            let mut child_rt = child.runtime
+            update_view<M>(child_rt, spec.child, cmd.empty<M>())?
+            child.runtime = child_rt
+            kept.push(child)
+            kept_ids.push(spec.identity)
+        } else {
+            let mut opts = spec.options
+            opts.visible = spec.visible
+            let child_id = if manager.headless {
+                let vid = manager.next_virtual_id
+                manager.next_virtual_id += 1
+                window.WindowId { value: vid }
+            } else {
+                window.open_child(manager.primary_id, opts, spec.modal)?
+            }
+            let mut child_rt = mount_view<M>(spec.child, geom.Size { w: opts.width, h: opts.height }, manager.theme_mode, manager.theme)?
+            if not manager.headless {
+                child_rt.scale = window.scale_factor(child_id)?
+            }
+            kept.push(ChildWindow<M> { identity: spec.identity, key: spec.key, id: child_id, runtime: child_rt, modal: spec.modal, modal_attention: spec.modal_attention, dim_parent: spec.dim_parent, visible: spec.visible, title: opts.title, on_close: spec.on_close })
+            kept_ids.push(spec.identity)
+        }
+    }
+    for prev in manager.children {
+        let mut still_open = false
+        for id in kept_ids {
+            if id == prev.identity {
+                still_open = true
+            }
+        }
+        if not still_open and not manager.headless {
+            let _ = window.close(prev.id)
+        }
+    }
+    manager.children = kept
+    return Ok(())
+}
+
+/// Mounts a multi-window declarative runtime rooted at a primary window.
+pub fn mount_multi_view<M>(primary_id: window.WindowId, view: ui.Node<M>, size: geom.Size, headless: bool = false, mode: style.ThemeMode = style.ThemeMode.System, theme: style.Theme? = none) -> Result<MultiWindow<M>, error.GuiError> {
+    let mut primary = mount_view<M>(view, size, mode, theme)?
+    if not headless {
+        primary.scale = window.scale_factor(primary_id)?
+    }
+    let mut manager = MultiWindow<M> { primary_id: primary_id, primary: primary, children: [], headless: headless, theme_mode: mode, theme: theme }
+    reconcile_children<M>(manager)?
+    return Ok(manager)
+}
+
+/// Updates the primary view and reconciles all declarative secondary/modal windows.
+pub fn update_multi_view<M>(manager: mut MultiWindow<M>, view: ui.Node<M>, command: cmd.Cmd<M>) -> Result<(), error.GuiError> {
+    let mut primary_rt = manager.primary
+    update_view<M>(primary_rt, view, command)?
+    let close_ids = take_close_requests<M>(primary_rt)
+    manager.primary = primary_rt
+    manager.theme_mode = manager.primary.theme_mode
+    manager.theme = manager.primary.theme
+    if close_ids.len > 0 {
+        let mut remaining: [ChildWindow<M>] = []
+        for child in manager.children {
+            let mut should_close = false
+            for cid in close_ids {
+                if cid.value == child.id.value {
+                    should_close = true
+                }
+            }
+            if should_close {
+                if not manager.headless {
+                    let _ = window.close(child.id)
+                }
+            } else {
+                remaining.push(child)
+            }
+        }
+        manager.children = remaining
+    }
+    reconcile_children<M>(manager)?
+    return Ok(())
+}
+
+/// Reports whether any visible secondary window is currently modal.
+pub fn has_modal_child<M>(manager: MultiWindow<M>) -> bool {
+    for child in manager.children {
+        if child.modal and child.visible {
+            return true
+        }
+    }
+    return false
+}
+
+/// Reports whether any open visible modal child requests dimming the parent window.
+pub fn should_dim_parent<M>(manager: MultiWindow<M>) -> bool {
+    for child in manager.children {
+        if child.modal and child.visible and child.dim_parent {
+            return true
+        }
+    }
+    return false
+}
+
+fn attention_enabled(mode: ui.ModalAttention) -> bool {
+    return match mode {
+        ui.ModalAttention.None => false
+        _ => true
+    }
+}
+
+fn trigger_modal_attention<M>(manager: mut MultiWindow<M>) -> bool {
+    let mut triggered = false
+    let mut i = i64(manager.children.len) - 1
+    while i >= 0 {
+        if manager.children[i].modal and manager.children[i].visible {
+            if attention_enabled(manager.children[i].modal_attention) {
+                let mut child = manager.children[i]
+                child.attention_active = true
+                child.attention_elapsed_ns = 0
+                manager.children[i] = child
+                triggered = true
+            }
+            return triggered
+        }
+        i -= 1
+    }
+    return false
+}
+
+/// Polls native modal-attention flags raised when a blocked parent window is clicked or activated.
+pub fn poll_modal_attention<M>(manager: mut MultiWindow<M>) -> bool {
+    if manager.headless {
+        return false
+    }
+    let mut triggered = false
+    let mut i: i64 = 0
+    while i < i64(manager.children.len) {
+        if manager.children[i].modal and manager.children[i].visible {
+            let pending = ffi {
+                native.ag_take_modal_attention(manager.children[i].id.value)
+            }
+            if pending > 0 and attention_enabled(manager.children[i].modal_attention) {
+                let mut child = manager.children[i]
+                child.attention_active = true
+                child.attention_elapsed_ns = 0
+                manager.children[i] = child
+                triggered = true
+            }
+        }
+        i += 1
+    }
+    return triggered
+}
+
+/// Reports whether any modal window currently has an active attention animation.
+pub fn has_modal_attention<M>(manager: MultiWindow<M>) -> bool {
+    for child in manager.children {
+        if child.modal and child.visible and child.attention_active and attention_enabled(child.modal_attention) {
+            return true
+        }
+    }
+    return false
+}
+
+/// Returns the next frame wait timeout across the primary window, secondary windows, and modal attention effects.
+pub fn multi_next_frame_timeout<M>(manager: MultiWindow<M>) -> time.Duration? {
+    if has_modal_attention<M>(manager) or has_pending_frames<M>(manager.primary) {
+        return Some(time.ms(16))
+    }
+    for child in manager.children {
+        if child.visible and has_pending_frames<M>(child.runtime) {
+            return Some(time.ms(16))
+        }
+    }
+    return none
+}
+
+/// Advances view animations, toast timers, and modal attention effects across all windows by dt.
+pub fn advance_multi<M>(manager: mut MultiWindow<M>, dt: time.Duration) -> Result<Reaction<M>, error.GuiError> {
+    let dt_ns = dt.as_nanos()
+    let mut redraw = false
+    let mut messages: [M] = []
+    if has_pending_frames<M>(manager.primary) {
+        let mut primary_rt = manager.primary
+        let pr = advance_view<M>(primary_rt, dt)?
+        manager.primary = primary_rt
+        if pr.redraw {
+            redraw = true
+        }
+        for m in pr.messages {
+            messages.push(m)
+        }
+    }
+    let attention_duration_ns: i64 = 260000000
+    let mut i: i64 = 0
+    while i < i64(manager.children.len) {
+        let mut child = manager.children[i]
+        if child.visible {
+            if has_pending_frames<M>(child.runtime) {
+                let mut crt = child.runtime
+                let cr = advance_view<M>(crt, dt)?
+                child.runtime = crt
+                if cr.redraw {
+                    redraw = true
+                }
+                for m in cr.messages {
+                    messages.push(m)
+                }
+            }
+            if child.attention_active and dt_ns > 0 {
+                child.attention_elapsed_ns += dt_ns
+                if child.attention_elapsed_ns >= attention_duration_ns {
+                    child.attention_active = false
+                    child.attention_elapsed_ns = 0
+                }
+                redraw = true
+            }
+        }
+        manager.children[i] = child
+        i += 1
+    }
+    return Ok(Reaction<M> { messages: messages, redraw: redraw })
+}
+
+fn is_attention_trigger_event(current: event.Event) -> bool {
+    return match current {
+        event.Event.Pointer(p) => match p.action {
+            event.PointerAction.Down => true
+            _ => false
+        }
+        event.Event.Key(k) => match k.action {
+            event.KeyAction.Down => true
+            _ => false
+        }
+        _ => false
+    }
+}
+
+fn smooth_pulse(u: f32) -> f32 {
+    let c = clamp_f32(u, 0.0, 1.0)
+    return 4.0 * c * (1.0 - c)
+}
+
+fn double_pulse(t: f32) -> f32 {
+    let c = clamp_f32(t, 0.0, 1.0)
+    if c < 0.5 {
+        return smooth_pulse(c * 2.0)
+    }
+    return smooth_pulse((c - 0.5) * 2.0) * 0.65
+}
+
+fn damped_shake(t: f32) -> f32 {
+    let c = clamp_f32(t, 0.0, 1.0)
+    let decay: f32 = 1.0 - c
+    let mag: f32 = 6.0 * decay
+    if c < 0.25 {
+        return mag * smooth_pulse(c * 4.0)
+    }
+    if c < 0.5 {
+        return -mag * smooth_pulse((c - 0.25) * 4.0)
+    }
+    if c < 0.75 {
+        return mag * smooth_pulse((c - 0.5) * 4.0)
+    }
+    return -mag * smooth_pulse((c - 0.75) * 4.0)
+}
+
+fn draw_attention_border(scene: mut gfx.Scene, size: geom.Size, thickness: f32, tint: color.Color) {
+    if thickness <= 0.0 or size.w <= 0.0 or size.h <= 0.0 {
+        return
+    }
+    let paint = gfx.Paint.Solid(tint)
+    let t = if thickness * 2.0 > size.w {
+        size.w / 2.0
+    } else if thickness * 2.0 > size.h {
+        size.h / 2.0
+    } else {
+        thickness
+    }
+    gfx.fill_rect(scene, geom.Rect { x: 0.0, y: 0.0, w: size.w, h: t }, paint)
+    gfx.fill_rect(scene, geom.Rect { x: 0.0, y: size.h - t, w: size.w, h: t }, paint)
+    let mid_h = size.h - t * 2.0
+    if mid_h > 0.0 {
+        gfx.fill_rect(scene, geom.Rect { x: 0.0, y: t, w: t, h: mid_h }, paint)
+        gfx.fill_rect(scene, geom.Rect { x: size.w - t, y: t, w: t, h: mid_h }, paint)
+    }
+}
+
+fn compose_primary_scene<M>(manager: MultiWindow<M>) -> gfx.Scene {
+    if not should_dim_parent<M>(manager) {
+        return manager.primary.frame.scene
+    }
+    let mut scene = gfx.scene()
+    gfx.append(scene, manager.primary.frame.scene)
+    gfx.fill_rect(scene, geom.Rect { x: 0.0, y: 0.0, w: manager.primary.size.w, h: manager.primary.size.h }, gfx.Paint.Solid(color.rgba(0.0, 0.0, 0.0, 0.25)))
+    return scene
+}
+
+fn compose_child_scene<M>(child: ChildWindow<M>, theme: style.Theme) -> gfx.Scene {
+    if not child.attention_active or not attention_enabled(child.modal_attention) {
+        return child.runtime.frame.scene
+    }
+    let t = clamp_f32(f32(child.attention_elapsed_ns) / 260000000.0, 0.0, 1.0)
+    let size = child.runtime.size
+    let accent = theme.palette.accent
+    let mut scene = gfx.scene()
+    match child.modal_attention {
+        ui.ModalAttention.BorderPulse => {
+            gfx.append(scene, child.runtime.frame.scene)
+            let p = double_pulse(t)
+            let tint = color.rgba(accent.r, accent.g, accent.b, 0.5 * p)
+            draw_attention_border(scene, size, 1.0 + 2.5 * p, tint)
+        }
+        ui.ModalAttention.Flash => {
+            gfx.append(scene, child.runtime.frame.scene)
+            let p = double_pulse(t)
+            let inv_t: f32 = 1.0 - t
+            let fade: f32 = inv_t * inv_t
+            let wash = color.rgba(accent.r, accent.g, accent.b, 0.14 * fade)
+            gfx.fill_rect(scene, geom.Rect { x: 0.0, y: 0.0, w: size.w, h: size.h }, gfx.Paint.Solid(wash))
+            let tint = color.rgba(accent.r, accent.g, accent.b, 0.5 * p)
+            draw_attention_border(scene, size, 1.0 + 2.5 * p, tint)
+        }
+        ui.ModalAttention.Shake => {
+            gfx.fill_rect(scene, geom.Rect { x: 0.0, y: 0.0, w: size.w, h: size.h }, gfx.Paint.Solid(theme.palette.background))
+            let dx = damped_shake(t)
+            gfx.push_transform(scene, geom.translation(dx, 0.0))
+            gfx.append(scene, child.runtime.frame.scene)
+            gfx.pop_transform(scene)
+            let p = smooth_pulse(t)
+            let tint = color.rgba(accent.r, accent.g, accent.b, 0.5 * p)
+            draw_attention_border(scene, size, 1.0 + 1.5 * p, tint)
+        }
+        ui.ModalAttention.Bounce => {
+            gfx.fill_rect(scene, geom.Rect { x: 0.0, y: 0.0, w: size.w, h: size.h }, gfx.Paint.Solid(theme.palette.background))
+            let p = smooth_pulse(t)
+            let taper: f32 = 1.0 - 0.25 * t
+            let s: f32 = 1.0 + 0.025 * p * taper
+            let inv_s: f32 = 1.0 - s
+            let cx = size.w / 2.0
+            let cy = size.h / 2.0
+            gfx.push_transform(scene, geom.Transform { xx: s, yy: s, dx: cx * inv_s, dy: cy * inv_s })
+            gfx.append(scene, child.runtime.frame.scene)
+            gfx.pop_transform(scene)
+            let tint = color.rgba(accent.r, accent.g, accent.b, 0.5 * p)
+            draw_attention_border(scene, size, 1.0 + 2.0 * p, tint)
+        }
+        ui.ModalAttention.None => {
+            return child.runtime.frame.scene
+        }
+    }
+    return scene
+}
+
+fn event_window_id(current: event.Event) -> i64 {
+    return match current {
+        event.Event.Window(event.WindowEvent.Opened(w)) => w.value
+        event.Event.Window(event.WindowEvent.CloseRequested(w)) => w.value
+        event.Event.Window(event.WindowEvent.Closed(w)) => w.value
+        event.Event.Window(event.WindowEvent.Focused(w)) => w.value
+        event.Event.Window(event.WindowEvent.Unfocused(w)) => w.value
+        event.Event.Window(event.WindowEvent.RedrawRequested(w)) => w.value
+        event.Event.Window(event.WindowEvent.Resized { window: w, size: _ }) => w.value
+        event.Event.Window(event.WindowEvent.Moved { window: w, position: _ }) => w.value
+        event.Event.Window(event.WindowEvent.ScaleChanged { window: w, scale: _ }) => w.value
+        event.Event.Pointer(p) => p.window.value
+        event.Event.Scroll(s) => s.window.value
+        event.Event.Key(k) => k.window.value
+        event.Event.TextInput(t) => t.window.value
+        event.Event.Ime(event.ImeEvent.Start(w)) => w.value
+        event.Event.Ime(event.ImeEvent.Update(c)) => c.window.value
+        event.Event.Ime(event.ImeEvent.Commit(t)) => t.window.value
+        event.Event.Ime(event.ImeEvent.Cancel(w)) => w.value
+        event.Event.FilesDropped(f) => f.window.value
+        event.Event.Gesture(g) => g.window.value
+        event.Event.ThemeChanged => 0
+    }
+}
+
+fn is_input_event(current: event.Event) -> bool {
+    return match current {
+        event.Event.Pointer(_) => true
+        event.Event.Scroll(_) => true
+        event.Event.Key(_) => true
+        event.Event.TextInput(_) => true
+        event.Event.Ime(_) => true
+        event.Event.FilesDropped(_) => true
+        event.Event.Gesture(_) => true
+        _ => false
+    }
+}
+
+/// Routes a platform event across the primary window and all secondary/modal windows.
+pub fn handle_multi_event<M>(manager: mut MultiWindow<M>, current: event.Event) -> Result<Reaction<M>, error.GuiError> {
+    let native_attention = poll_modal_attention<M>(manager)
+    match current {
+        event.Event.ThemeChanged => {
+            let mut redraw = false
+            let mut primary_rt = manager.primary
+            let r = handle_view_event<M>(primary_rt, manager.primary_id, current)?
+            manager.primary = primary_rt
+            if r.redraw {
+                redraw = true
+            }
+            let mut i: i64 = 0
+            while i < i64(manager.children.len) {
+                let mut child = manager.children[i]
+                let mut child_rt = child.runtime
+                let cr = handle_view_event<M>(child_rt, child.id, current)?
+                child.runtime = child_rt
+                manager.children[i] = child
+                if cr.redraw {
+                    redraw = true
+                }
+                i += 1
+            }
+            return Ok(Reaction<M> { redraw: redraw })
+        }
+        _ => {}
+    }
+    let target_id = event_window_id(current)
+    let mut i: i64 = 0
+    while i < i64(manager.children.len) {
+        if manager.children[i].id.value == target_id {
+            match current {
+                event.Event.Window(event.WindowEvent.CloseRequested(_)) => {
+                    let mut msgs: [M] = []
+                    match manager.children[i].on_close {
+                        Some(msg) => msgs.push(msg)
+                        none => {}
+                    }
+                    return Ok(Reaction<M> { messages: msgs })
+                }
+                _ => {}
+            }
+            let mut child = manager.children[i]
+            let mut child_rt = child.runtime
+            let mut reaction = handle_view_event<M>(child_rt, child.id, current)?
+            child.runtime = child_rt
+            manager.children[i] = child
+            if native_attention {
+                reaction.redraw = true
+            }
+            if reaction.exit {
+                let mut msgs = reaction.messages
+                match manager.children[i].on_close {
+                    Some(msg) => msgs.push(msg)
+                    none => {}
+                }
+                return Ok(Reaction<M> { messages: msgs, redraw: reaction.redraw })
+            }
+            return Ok(reaction)
+        }
+        i += 1
+    }
+    if target_id == manager.primary_id.value {
+        if has_modal_child<M>(manager) and is_input_event(current) {
+            let triggered = if is_attention_trigger_event(current) {
+                trigger_modal_attention<M>(manager)
+            } else {
+                false
+            }
+            return Ok(Reaction<M> { redraw: triggered or native_attention })
+        }
+        let mut primary_rt = manager.primary
+        let mut res = handle_view_event<M>(primary_rt, manager.primary_id, current)?
+        manager.primary = primary_rt
+        if native_attention {
+            res.redraw = true
+        }
+        return Ok(res)
+    }
+    return Ok(Reaction<M> { redraw: native_attention })
+}
+
+/// Presents the primary window and all visible secondary windows and syncs their accessibility trees.
+pub fn present_multi<M>(manager: MultiWindow<M>) -> Result<(), error.GuiError> {
+    if not manager.headless {
+        let theme = active_theme(manager.theme_mode, manager.theme)
+        gfx.present(manager.primary_id, compose_primary_scene<M>(manager))?
+        sync_a11y<M>(manager.primary_id, manager.primary)?
+        for child in manager.children {
+            if child.visible {
+                gfx.present(child.id, compose_child_scene<M>(child, theme))?
+                sync_a11y<M>(child.id, child.runtime)?
+            }
+        }
+    }
+    return Ok(())
+}
+
+/// Closes all open secondary native windows owned by this manager.
+pub fn close_multi<M>(manager: mut MultiWindow<M>) {
+    if not manager.headless {
+        for child in manager.children {
+            let _ = window.close(child.id)
+        }
+    }
+    manager.children = []
+}
+
+/// Looks up the WindowId of an open secondary window by its widget key.
+pub fn find_child_window<M>(manager: MultiWindow<M>, key: str) -> window.WindowId? {
+    for child in manager.children {
+        if (child.key ?? "") == key and child.key != none {
+            return Some(child.id)
+        }
+    }
+    return none
+}
+
+/// Returns the current DPI scale factor of a keyed secondary window.
+pub fn child_scale<M>(manager: MultiWindow<M>, key: str) -> f32? {
+    for child in manager.children {
+        if (child.key ?? "") == key and child.key != none {
+            return Some(child.runtime.scale)
+        }
+    }
+    return none
+}
+
+/// Polls one pending screen-reader action across the primary and all secondary windows.
+pub fn poll_multi_a11y<M>(manager: mut MultiWindow<M>) -> Result<Reaction<M>, error.GuiError> {
+    if not has_modal_child<M>(manager) {
+        let mut primary_rt = manager.primary
+        let pr = poll_a11y_action<M>(primary_rt, manager.primary_id)?
+        manager.primary = primary_rt
+        if pr.messages.len > 0 or pr.redraw {
+            return Ok(pr)
+        }
+    }
+    let mut i: i64 = 0
+    while i < i64(manager.children.len) {
+        if manager.children[i].visible {
+            let mut child = manager.children[i]
+            let mut crt = child.runtime
+            let cr = poll_a11y_action<M>(crt, child.id)?
+            child.runtime = crt
+            manager.children[i] = child
+            if cr.messages.len > 0 or cr.redraw {
+                return Ok(cr)
+            }
+        }
+        i += 1
     }
     return Ok(Reaction<M> {})
 }

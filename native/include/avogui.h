@@ -127,6 +127,9 @@ extern "C" {
 int64_t ag_add_window(const char *title, float width, float height, float min_width, float min_height,
                 float max_width, float max_height, int32_t resizable, int32_t decorations,
                 int32_t visible, int32_t fullscreen);
+int64_t ag_add_child_window(int64_t parent_id, int32_t modal, const char *title, float width, float height,
+                float min_width, float min_height, float max_width, float max_height,
+                int32_t resizable, int32_t decorations, int32_t visible, int32_t fullscreen);
 int32_t ag_close(int64_t id);
 int32_t ag_set_title(int64_t id, const char *title);
 int32_t ag_set_size(int64_t id, float width, float height);
@@ -135,6 +138,7 @@ int32_t ag_set_fullscreen(int64_t id, int32_t enabled);
 int32_t ag_set_minimized(int64_t id, int32_t enabled);
 int32_t ag_set_visible(int64_t id, int32_t visible);
 int32_t ag_is_focused(int64_t id);
+int32_t ag_take_modal_attention(int64_t id);
 float ag_scale_factor(int64_t id);
 int32_t ag_request_redraw(int64_t id);
 int32_t ag_system_dark(void);
@@ -216,6 +220,93 @@ int32_t ag_image_dimensions(const uint8_t *data, int64_t byte_count, int32_t for
                             int64_t *width_out, int64_t *height_out);
 int32_t ag_image_decode_rgba(const uint8_t *data, int64_t byte_count, int32_t format,
                              int64_t width, int64_t height, uint8_t *pixels, int64_t pixel_count);
+
+/* Monitor enumeration (M8). */
+int32_t ag_monitors_refresh(void);
+const char *ag_monitor_name(int32_t index);
+int32_t ag_monitor_info(int32_t index, float *bx, float *by, float *bw, float *bh,
+                        float *wx, float *wy, float *ww, float *wh,
+                        float *scale, int32_t *primary);
+
+/* Native OS dialogs (M8). */
+#define AG_DIALOG_INFO 0
+#define AG_DIALOG_WARNING 1
+#define AG_DIALOG_ERROR 2
+#define AG_DIALOG_QUESTION 3
+
+#define AG_DIALOG_BTN_OK 0
+#define AG_DIALOG_BTN_OK_CANCEL 1
+#define AG_DIALOG_BTN_YES_NO 2
+
+#define AG_DIALOG_OK 1
+#define AG_DIALOG_YES 2
+#define AG_DIALOG_NO 3
+#define AG_DIALOG_CANCEL 4
+
+int32_t ag_dialog_open_files(int64_t parent_id, const char *title, const char *initial_dir,
+                             const char *filters_packed, int64_t filters_len,
+                             int32_t multiple, int32_t directories);
+int32_t ag_dialog_save_file(int64_t parent_id, const char *title, const char *initial_dir,
+                            const char *suggested_name, const char *filters_packed,
+                            int64_t filters_len);
+int32_t ag_dialog_show_message(int64_t parent_id, const char *title, const char *message,
+                               int32_t kind, int32_t buttons);
+const char *ag_dialog_result(int64_t offset);
+void ag_dialog_release(void);
+
+/* Accessibility tree and platform bridge (M8: Win32 UIA / Linux AT-SPI2). */
+#define AG_A11Y_ROLE_WINDOW 0
+#define AG_A11Y_ROLE_PANEL 1
+#define AG_A11Y_ROLE_TEXT 2
+#define AG_A11Y_ROLE_IMAGE 3
+#define AG_A11Y_ROLE_BUTTON 4
+#define AG_A11Y_ROLE_CHECKBOX 5
+#define AG_A11Y_ROLE_RADIO 6
+#define AG_A11Y_ROLE_TEXT_INPUT 7
+#define AG_A11Y_ROLE_PROGRESS 8
+#define AG_A11Y_ROLE_SEPARATOR 9
+#define AG_A11Y_ROLE_TAB_LIST 10
+#define AG_A11Y_ROLE_TAB 11
+#define AG_A11Y_ROLE_TREE 12
+#define AG_A11Y_ROLE_TREE_ITEM 13
+#define AG_A11Y_ROLE_MENU_BAR 14
+#define AG_A11Y_ROLE_MENU 15
+#define AG_A11Y_ROLE_MENU_ITEM 16
+#define AG_A11Y_ROLE_DIALOG 17
+#define AG_A11Y_ROLE_TOOLTIP 18
+#define AG_A11Y_ROLE_ALERT 19
+#define AG_A11Y_ROLE_LIST 20
+#define AG_A11Y_ROLE_LIST_ITEM 21
+#define AG_A11Y_ROLE_TABLE 22
+#define AG_A11Y_ROLE_CANVAS 23
+#define AG_A11Y_ROLE_SCROLL_AREA 24
+#define AG_A11Y_ROLE_GROUP 25
+
+#define AG_A11Y_STATE_ENABLED 1u
+#define AG_A11Y_STATE_FOCUSABLE 2u
+#define AG_A11Y_STATE_FOCUSED 4u
+#define AG_A11Y_STATE_SELECTED 8u
+#define AG_A11Y_STATE_CHECKABLE 16u
+#define AG_A11Y_STATE_CHECKED 32u
+#define AG_A11Y_STATE_EXPANDABLE 64u
+#define AG_A11Y_STATE_EXPANDED 128u
+#define AG_A11Y_STATE_MODAL 256u
+#define AG_A11Y_STATE_READONLY 512u
+#define AG_A11Y_STATE_MULTILINE 1024u
+
+#define AG_A11Y_ACTION_NONE 0
+#define AG_A11Y_ACTION_INVOKE 1
+#define AG_A11Y_ACTION_FOCUS 2
+
+int32_t ag_a11y_begin(int64_t window_id);
+int32_t ag_a11y_push_node(int64_t window_id, int32_t id, int32_t parent_id, int32_t role,
+                          const char *name, const char *value,
+                          float x, float y, float w, float h, uint32_t state_flags);
+int32_t ag_a11y_commit(int64_t window_id, int32_t focused_id);
+int32_t ag_a11y_poll_action(int64_t window_id, int32_t *node_id_out, int32_t *action_out);
+int32_t ag_a11y_node_count(int64_t window_id);
+int32_t ag_a11y_focused_node(int64_t window_id);
+const char *ag_a11y_backend_name(void);
 
 #ifdef __cplusplus
 }

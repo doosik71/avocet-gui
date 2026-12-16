@@ -62,6 +62,27 @@ pub fn open(options: WindowOptions) -> Result<WindowId, error.GuiError> {
     return Ok(WindowId { value: value })
 }
 
+/// Opens a secondary window owned by an existing parent window. When modal is true, input to the parent is blocked while open.
+pub fn open_child(parent: WindowId, options: WindowOptions, modal: bool = false) -> Result<WindowId, error.GuiError> {
+    let minimum = size_limit(options.min_size)?
+    let maximum = size_limit(options.max_size)?
+    if options.title.contains("\0") {
+        return Err(native_status.failure(native.AG_INVALID, "open child"))
+    }
+    let value = ffi {
+        native.ag_add_child_window(parent.value, flag(modal), options.title.as_c_str(), options.width, options.height, minimum.w, minimum.h, maximum.w, maximum.h, flag(options.resizable), flag(options.decorations), flag(options.visible), flag(options.fullscreen))
+    }
+    if value < 0 {
+        return Err(native_status.failure(i32(value), "open child"))
+    }
+    return Ok(WindowId { value: value })
+}
+
+/// Reports whether two window IDs refer to the same window.
+pub fn same_id(a: WindowId, b: WindowId) -> bool {
+    return a.value == b.value
+}
+
 fn size_limit(limit: geom.Size?) -> Result<geom.Size, error.GuiError> {
     let size = limit ?? return Ok(geom.Size {})
     if size.w <= 0.0 or size.h <= 0.0 {
@@ -159,7 +180,40 @@ pub fn scale_factor(id: WindowId) -> Result<f32, error.GuiError> {
 }
 
 /// Lists currently attached monitors.
-pub extern fn monitors() -> Result<[Monitor], error.GuiError>
+pub fn monitors() -> Result<[Monitor], error.GuiError> {
+    let count = ffi {
+        native.ag_monitors_refresh()
+    }
+    if count < 0 {
+        return Err(native_status.failure(count, "monitors"))
+    }
+    let mut list: [Monitor] = []
+    let mut index: i32 = 0
+    while index < count {
+        let mut bx: f32 = 0.0
+        let mut by: f32 = 0.0
+        let mut bw: f32 = 0.0
+        let mut bh: f32 = 0.0
+        let mut wx: f32 = 0.0
+        let mut wy: f32 = 0.0
+        let mut ww: f32 = 0.0
+        let mut wh: f32 = 0.0
+        let mut scale: f32 = 1.0
+        let mut primary: i32 = 0
+        native_status.checked(ffi {
+            native.ag_monitor_info(index, ffi.addr_of(bx), ffi.addr_of(by), ffi.addr_of(bw), ffi.addr_of(bh), ffi.addr_of(wx), ffi.addr_of(wy), ffi.addr_of(ww), ffi.addr_of(wh), ffi.addr_of(scale), ffi.addr_of(primary))
+        }, "monitors")?
+        let name = match ffi {
+            native.ag_monitor_name(index)
+        } {
+            Some(ptr) => ffi.c_str_view(ptr).to_owned()
+            none => ""
+        }
+        list.push(Monitor { name: name, bounds: geom.Rect { x: bx, y: by, w: bw, h: bh }, work_area: geom.Rect { x: wx, y: wy, w: ww, h: wh }, scale: scale, primary: primary != 0 })
+        index += 1
+    }
+    return Ok(list)
+}
 
 /// Selects the cursor for an open window.
 pub fn set_cursor(id: WindowId, cursor: Cursor) -> Result<(), error.GuiError> {

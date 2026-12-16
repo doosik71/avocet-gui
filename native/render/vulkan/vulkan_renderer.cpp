@@ -51,6 +51,8 @@ struct VkWindowSurface {
     int32_t kind = 0;
     VkSurfaceKHR surface = VK_NULL_HANDLE;
     VkSwapchainKHR swapchain = VK_NULL_HANDLE;
+    VkSemaphore acquire_sem = VK_NULL_HANDLE;
+    VkSemaphore render_sem = VK_NULL_HANDLE;
     VkFormat format = VK_FORMAT_B8G8R8A8_UNORM;
     int32_t width = 0;
     int32_t height = 0;
@@ -842,8 +844,7 @@ bool upload_frame_textures(const ag_gpu_frame *frame)
     return true;
 }
 
-int32_t record_and_submit(const ag_gpu_frame *frame, VkRenderPass rp, VkFramebuffer fb,
-                          VkSemaphore wait_sem, VkSemaphore signal_sem)
+int32_t prepare_frame_resources(const ag_gpu_frame *frame)
 {
     ++vk.frame_tick;
     if (!upload_frame_textures(frame)) return AG_RENDER;
@@ -851,7 +852,13 @@ int32_t record_and_submit(const ag_gpu_frame *frame, VkRenderPass rp, VkFramebuf
         if (!ensure_instance_buffer(frame->quad_count)) return AG_RENDER;
         std::memcpy(vk.instance_mapped, frame->quads, frame->quad_count * sizeof(ag_gpu_quad));
     }
+    return 0;
+}
 
+int32_t record_and_submit(const ag_gpu_frame *frame, VkRenderPass rp, VkFramebuffer fb,
+                          int32_t fb_width, int32_t fb_height,
+                          VkSemaphore wait_sem, VkSemaphore signal_sem)
+{
     vk.fn.reset_cmd(vk.cmd, 0);
     VkCommandBufferBeginInfo begin{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr,
                                     VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, nullptr };
@@ -860,27 +867,27 @@ int32_t record_and_submit(const ag_gpu_frame *frame, VkRenderPass rp, VkFramebuf
     VkClearValue clear{};
     clear.color = {{ 0.0f, 0.0f, 0.0f, 1.0f }};
     VkRenderPassBeginInfo rp_begin{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, nullptr, rp, fb,
-        { { 0, 0 }, { static_cast<uint32_t>(frame->pixel_width), static_cast<uint32_t>(frame->pixel_height) } },
+        { { 0, 0 }, { static_cast<uint32_t>(fb_width), static_cast<uint32_t>(fb_height) } },
         1, &clear };
     vk.fn.cmd_begin_rp(vk.cmd, &rp_begin, VK_SUBPASS_CONTENTS_INLINE);
     vk.fn.cmd_bind_pipe(vk.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk.pipeline);
 
-    VkViewport vp{ 0.0f, 0.0f, static_cast<float>(frame->pixel_width), static_cast<float>(frame->pixel_height), 0.0f, 1.0f };
+    VkViewport vp{ 0.0f, 0.0f, static_cast<float>(fb_width), static_cast<float>(fb_height), 0.0f, 1.0f };
     vk.fn.cmd_set_vp(vk.cmd, 0, 1, &vp);
-    ViewportPC pc{ static_cast<float>(frame->pixel_width), static_cast<float>(frame->pixel_height), frame->scale, 0.0f };
+    ViewportPC pc{ static_cast<float>(fb_width), static_cast<float>(fb_height), frame->scale, 0.0f };
     vk.fn.cmd_push_const(vk.cmd, vk.pipe_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                          0, sizeof(pc), &pc);
 
-    VkRect2D scissor{ { 0, 0 }, { static_cast<uint32_t>(frame->pixel_width), static_cast<uint32_t>(frame->pixel_height) } };
+    VkRect2D scissor{ { 0, 0 }, { static_cast<uint32_t>(fb_width), static_cast<uint32_t>(fb_height) } };
     vk.fn.cmd_set_scissor(vk.cmd, 0, 1, &scissor);
 
     for (size_t i = 0; i < frame->op_count; ++i) {
         const ag_gpu_op &op = frame->ops[i];
         if (op.kind == AG_GPU_OP_SET_SCISSOR) {
-            int32_t x = std::clamp(op.scissor[0], 0, frame->pixel_width);
-            int32_t y = std::clamp(op.scissor[1], 0, frame->pixel_height);
-            int32_t r = std::clamp(op.scissor[0] + op.scissor[2], x, frame->pixel_width);
-            int32_t b = std::clamp(op.scissor[1] + op.scissor[3], y, frame->pixel_height);
+            int32_t x = std::clamp(op.scissor[0], 0, fb_width);
+            int32_t y = std::clamp(op.scissor[1], 0, fb_height);
+            int32_t r = std::clamp(op.scissor[0] + op.scissor[2], x, fb_width);
+            int32_t b = std::clamp(op.scissor[1] + op.scissor[3], y, fb_height);
             scissor = { { x, y }, { static_cast<uint32_t>(r - x), static_cast<uint32_t>(b - y) } };
             vk.fn.cmd_set_scissor(vk.cmd, 0, 1, &scissor);
         } else if (op.kind == AG_GPU_OP_DRAW_QUADS && op.quad_count > 0) {
@@ -947,6 +954,12 @@ bool ensure_window_surface(const ag_gpu_frame *frame, VkWindowSurface &w)
         w.kind = frame->surface_kind;
     }
 
+    VkSemaphoreCreateInfo sem_info{ VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, nullptr, 0 };
+    if (!w.acquire_sem && vk.fn.create_sem(vk.device, &sem_info, nullptr, &w.acquire_sem) != VK_SUCCESS)
+        return false;
+    if (!w.render_sem && vk.fn.create_sem(vk.device, &sem_info, nullptr, &w.render_sem) != VK_SUCCESS)
+        return false;
+
     if (w.swapchain && w.width == frame->pixel_width && w.height == frame->pixel_height) return true;
     vk.fn.device_wait_idle(vk.device);
     destroy_swapchain_only(w);
@@ -956,18 +969,40 @@ bool ensure_window_surface(const ag_gpu_frame *frame, VkWindowSurface &w)
     uint32_t img_count = std::max<uint32_t>(2, caps.minImageCount);
     if (caps.maxImageCount > 0 && img_count > caps.maxImageCount) img_count = caps.maxImageCount;
 
+    uint32_t target_w = static_cast<uint32_t>(std::max<int32_t>(1, frame->pixel_width));
+    uint32_t target_h = static_cast<uint32_t>(std::max<int32_t>(1, frame->pixel_height));
+    if (caps.currentExtent.width != UINT32_MAX && caps.currentExtent.width > 0 && caps.currentExtent.height > 0) {
+        target_w = caps.currentExtent.width;
+        target_h = caps.currentExtent.height;
+    }
+    if (caps.minImageExtent.width > 0) target_w = std::max(target_w, caps.minImageExtent.width);
+    if (caps.maxImageExtent.width > 0) target_w = std::min(target_w, caps.maxImageExtent.width);
+    if (caps.minImageExtent.height > 0) target_h = std::max(target_h, caps.minImageExtent.height);
+    if (caps.maxImageExtent.height > 0) target_h = std::min(target_h, caps.maxImageExtent.height);
+    if (target_w == 0 || target_h == 0) return false;
+
+    VkCompositeAlphaFlagBitsKHR alpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    if (!(caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR)) {
+        if (caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR)
+            alpha = VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
+        else if (caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR)
+            alpha = VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
+        else if (caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR)
+            alpha = VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR;
+    }
+
     VkSwapchainCreateInfoKHR sc{};
     sc.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
     sc.surface = w.surface;
     sc.minImageCount = img_count;
     sc.imageFormat = VK_FORMAT_B8G8R8A8_UNORM;
     sc.imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
-    sc.imageExtent = { static_cast<uint32_t>(frame->pixel_width), static_cast<uint32_t>(frame->pixel_height) };
+    sc.imageExtent = { target_w, target_h };
     sc.imageArrayLayers = 1;
     sc.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     sc.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
     sc.preTransform = caps.currentTransform;
-    sc.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    sc.compositeAlpha = alpha;
     sc.presentMode = VK_PRESENT_MODE_FIFO_KHR;
     sc.clipped = VK_TRUE;
     if (vk.fn.create_swapchain(vk.device, &sc, nullptr, &w.swapchain) != VK_SUCCESS) return false;
@@ -983,11 +1018,11 @@ bool ensure_window_surface(const ag_gpu_frame *frame, VkWindowSurface &w)
             VK_IMAGE_VIEW_TYPE_2D, VK_FORMAT_B8G8R8A8_UNORM, {}, { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 } };
         if (vk.fn.create_img_view(vk.device, &vi, nullptr, &w.views[i]) != VK_SUCCESS) return false;
         VkFramebufferCreateInfo fbi{ VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO, nullptr, 0, vk.rp_present,
-            1, &w.views[i], static_cast<uint32_t>(frame->pixel_width), static_cast<uint32_t>(frame->pixel_height), 1 };
+            1, &w.views[i], target_w, target_h, 1 };
         if (vk.fn.create_fb(vk.device, &fbi, nullptr, &w.framebuffers[i]) != VK_SUCCESS) return false;
     }
-    w.width = frame->pixel_width;
-    w.height = frame->pixel_height;
+    w.width = static_cast<int32_t>(target_w);
+    w.height = static_cast<int32_t>(target_h);
     return true;
 }
 
@@ -1004,16 +1039,38 @@ bool vulkan_has_texture(uint64_t key)
 int32_t vulkan_render_window(const ag_gpu_frame *frame)
 {
     if (!vk.ready || !frame) return AG_UNAVAILABLE;
+    int32_t prep = prepare_frame_resources(frame);
+    if (prep < 0) return prep;
+
     VkWindowSurface &w = vk.windows[frame->window_id];
-    if (!ensure_window_surface(frame, w)) return AG_UNAVAILABLE;
-    uint32_t index = 0;
-    if (vk.fn.acquire_next(vk.device, w.swapchain, UINT64_MAX, vk.acquire_sem, VK_NULL_HANDLE, &index) != VK_SUCCESS)
-        return AG_RENDER;
-    int32_t rc = record_and_submit(frame, vk.rp_present, w.framebuffers[index], vk.acquire_sem, vk.render_sem);
-    if (rc < 0) return rc;
-    if (frame->present_window) {
-        VkPresentInfoKHR pi{ VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, nullptr, 1, &vk.render_sem, 1, &w.swapchain, &index, nullptr };
-        if (vk.fn.queue_present(vk.queue, &pi) != VK_SUCCESS) return AG_RENDER;
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        if (!ensure_window_surface(frame, w)) return AG_UNAVAILABLE;
+        uint32_t index = 0;
+        VkResult acq = vk.fn.acquire_next(vk.device, w.swapchain, UINT64_MAX, w.acquire_sem, VK_NULL_HANDLE, &index);
+        if (acq == VK_ERROR_OUT_OF_DATE_KHR) {
+            vk.fn.device_wait_idle(vk.device);
+            destroy_swapchain_only(w);
+            continue;
+        }
+        if (acq != VK_SUCCESS && acq != VK_SUBOPTIMAL_KHR) return AG_RENDER;
+
+        int32_t rc = record_and_submit(frame, vk.rp_present, w.framebuffers[index],
+                                       w.width, w.height, w.acquire_sem, w.render_sem);
+        if (rc < 0) return rc;
+        if (frame->present_window) {
+            VkPresentInfoKHR pi{ VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, nullptr, 1, &w.render_sem, 1, &w.swapchain, &index, nullptr };
+            VkResult pres = vk.fn.queue_present(vk.queue, &pi);
+            if (pres == VK_ERROR_OUT_OF_DATE_KHR || pres == VK_SUBOPTIMAL_KHR || acq == VK_SUBOPTIMAL_KHR) {
+                vk.fn.device_wait_idle(vk.device);
+                destroy_swapchain_only(w);
+                return 0;
+            }
+            if (pres != VK_SUCCESS) return AG_RENDER;
+        } else if (acq == VK_SUBOPTIMAL_KHR) {
+            vk.fn.device_wait_idle(vk.device);
+            destroy_swapchain_only(w);
+        }
+        return 0;
     }
     return 0;
 }
@@ -1022,8 +1079,11 @@ int32_t vulkan_render_offscreen(const ag_gpu_frame *frame, uint8_t *rgba_out, in
 {
     if (!vk.ready || !frame || !rgba_out) return AG_INVALID;
     if (byte_count != static_cast<int64_t>(frame->pixel_width) * frame->pixel_height * 4) return AG_INVALID;
+    int32_t prep = prepare_frame_resources(frame);
+    if (prep < 0) return prep;
     if (!ensure_target_image(vk.offscreen, frame->pixel_width, frame->pixel_height, false)) return AG_RENDER;
-    int32_t rc = record_and_submit(frame, vk.rp_offscreen, vk.offscreen.framebuffer, VK_NULL_HANDLE, VK_NULL_HANDLE);
+    int32_t rc = record_and_submit(frame, vk.rp_offscreen, vk.offscreen.framebuffer,
+                                   frame->pixel_width, frame->pixel_height, VK_NULL_HANDLE, VK_NULL_HANDLE);
     if (rc < 0) return rc;
 
     VkBuffer staging = VK_NULL_HANDLE;
@@ -1070,6 +1130,8 @@ void vulkan_destroy_window(int64_t window_id)
     if (it == vk.windows.end()) return;
     if (vk.device) vk.fn.device_wait_idle(vk.device);
     destroy_swapchain_only(it->second);
+    if (it->second.acquire_sem) vk.fn.destroy_sem(vk.device, it->second.acquire_sem, nullptr);
+    if (it->second.render_sem) vk.fn.destroy_sem(vk.device, it->second.render_sem, nullptr);
     if (it->second.surface) vk.fn.destroy_surface(vk.instance, it->second.surface, nullptr);
     vk.windows.erase(it);
 }
@@ -1080,6 +1142,8 @@ void vulkan_shutdown(void)
     vk.fn.device_wait_idle(vk.device);
     for (auto &pair : vk.windows) {
         destroy_swapchain_only(pair.second);
+        if (pair.second.acquire_sem) vk.fn.destroy_sem(vk.device, pair.second.acquire_sem, nullptr);
+        if (pair.second.render_sem) vk.fn.destroy_sem(vk.device, pair.second.render_sem, nullptr);
         if (pair.second.surface) vk.fn.destroy_surface(vk.instance, pair.second.surface, nullptr);
     }
     vk.windows.clear();

@@ -5,14 +5,26 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+struct ag_monitor {
+    char *name;
+    float bx, by, bw, bh;
+    float wx, wy, ww, wh;
+    float scale;
+    bool primary;
+};
+
 struct ag_window {
     int64_t id;
+    int64_t parent_id;
+    bool modal;
     struct ag_window *next;
     void *platform;
     void *native_display;
     uintptr_t native_handle;
     int32_t surface_kind;
     bool gpu_presented;
+    bool unconfigured;
+    bool attention_pending;
     float width, height, scale;
     float min_width, min_height, max_width, max_height;
     bool resizable, decorations, visible, fullscreen, focused;
@@ -42,6 +54,8 @@ struct ag_backend {
     int (*clipboard_write_text)(const char *text);
     int (*clipboard_read_png)(uint8_t **png_out, size_t *size_out);
     int (*clipboard_write_png)(const uint8_t *png, size_t size);
+    int (*monitors)(struct ag_monitor **out, int32_t *count_out);
+    int (*export_handle)(struct ag_window *, char *buf, size_t cap);
 };
 
 extern const struct ag_backend ag_win32;
@@ -49,6 +63,11 @@ extern const struct ag_backend ag_wayland;
 extern const struct ag_backend ag_x11;
 
 const struct ag_backend *ag_active_backend(void);
+struct ag_window *ag_find_window(int64_t id);
+struct ag_window *ag_window_modal_child(int64_t id);
+bool ag_window_has_modal_child(int64_t id);
+void ag_request_modal_attention(struct ag_window *modal);
+void ag_free_monitors(struct ag_monitor *list, int32_t count);
 int ag_pixels(float logical, float scale);
 bool ag_events_pending(void);
 void ag_resize(struct ag_window *, float width, float height);
@@ -61,5 +80,10 @@ void ag_payload(struct ag_event, const char *bytes, size_t length);
 int ag_linux_keysym(uint32_t keysym);
 int64_t ag_linux_ms(void);
 void ag_linux_emit_uri_list(struct ag_window *w, float x, float y, const char *data, size_t length);
+char *ag_linux_decode_file_uri(const char *uri, size_t len);
+void ag_a11y_window_opened(struct ag_window *w, const char *title);
+void ag_a11y_window_closed(int64_t window_id);
+void ag_a11y_window_focus(int64_t window_id, bool focused);
+void ag_a11y_pump(void);
 
 #endif

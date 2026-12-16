@@ -871,11 +871,13 @@ int32_t compile_and_submit_gpu(const ActiveFrame &f, const ag_gpu_backend *gpu, 
                                           static_cast<int64_t>(cmd.text_families.size()), cmd.family_lengths.data(),
                                           cmd.font_ids.data(), cmd.text_attributes.data(), cmd.text_values.data(),
                                           cmd.span_count, cmd.rect[2], 1, &mw, &mh, &mb, &ml) == 0) {
-                    tight_w = std::min(cmd.rect[2], std::ceil(mw + 4.0f));
-                    tight_h = std::min(cmd.rect[3], std::ceil(mh + 4.0f));
+                    tight_w = std::max(1.0f, std::min(cmd.rect[2], std::ceil(mw + 4.0f)));
+                    tight_h = std::max(1.0f, std::min(cmd.rect[3], std::ceil(mh + 4.0f)));
                 }
-                tex_w = std::clamp<int32_t>(static_cast<int32_t>(std::ceil(tight_w * eff_scale)), 1, f.width * 2);
-                tex_h = std::clamp<int32_t>(static_cast<int32_t>(std::ceil(tight_h * eff_scale)), 1, f.height * 2);
+                const int32_t max_w = std::max<int32_t>(1, f.width * 2);
+                const int32_t max_h = std::max<int32_t>(1, f.height * 2);
+                tex_w = std::clamp<int32_t>(static_cast<int32_t>(std::ceil(tight_w * eff_scale)), 1, max_w);
+                tex_h = std::clamp<int32_t>(static_cast<int32_t>(std::ceil(tight_h * eff_scale)), 1, max_h);
                 if (!ensure_upload(key, tex_w, tex_h, [&](std::vector<uint8_t> &out) {
                     BLImage img;
                     if (img.create(tex_w, tex_h, BL_FORMAT_PRGB32) != BL_SUCCESS) return false;
@@ -1188,6 +1190,15 @@ extern "C" void ag_renderer_destroy_window(int64_t window)
     window_history.erase(window);
     const ag_gpu_backend *gpu = select_gpu_backend();
     if (gpu) gpu->destroy_window(window);
+}
+
+extern "C" void ag_renderer_invalidate_window(int64_t window)
+{
+    auto it = window_history.find(window);
+    if (it != window_history.end()) {
+        it->second.cmds.clear();
+        it->second.cpu_pixels.clear();
+    }
 }
 
 extern "C" int32_t ag_renderer_begin_window(int64_t window, void *native_display, uintptr_t native_handle,

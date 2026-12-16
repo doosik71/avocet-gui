@@ -20,6 +20,8 @@ static bool event_allocation_failed;
 static bool event_run_active;
 static uint32_t *offscreen_frame;
 static size_t offscreen_count;
+static struct ag_monitor *cached_monitors;
+static int32_t cached_monitor_count;
 
 bool ag_events_pending(void)
 {
@@ -43,12 +45,92 @@ const struct ag_backend *ag_active_backend(void)
     return connect_display() ? backend : NULL;
 }
 
-static struct ag_window *find_window(int64_t id)
+struct ag_window *ag_find_window(int64_t id)
 {
     for (struct ag_window *w = windows; w; w = w->next) {
         if (w->id == id) return w;
     }
     return NULL;
+}
+
+static struct ag_window *find_window(int64_t id)
+{
+    return ag_find_window(id);
+}
+
+struct ag_window *ag_window_modal_child(int64_t id)
+{
+    for (struct ag_window *w = windows; w; w = w->next) {
+        if (w->parent_id == id && w->modal && w->visible) {
+            struct ag_window *deeper = ag_window_modal_child(w->id);
+            return deeper ? deeper : w;
+        }
+    }
+    return NULL;
+}
+
+bool ag_window_has_modal_child(int64_t id)
+{
+    return ag_window_modal_child(id) != NULL;
+}
+
+void ag_request_modal_attention(struct ag_window *modal)
+{
+    if (!modal) return;
+    modal->attention_pending = true;
+    ag_renderer_invalidate_window(modal->id);
+    ag_emit(modal, AG_REDRAW, 0, 0);
+}
+
+void ag_free_monitors(struct ag_monitor *list, int32_t count)
+{
+    if (!list) return;
+    for (int32_t i = 0; i < count; ++i) free(list[i].name);
+    free(list);
+}
+
+int32_t ag_monitors_refresh(void)
+{
+    ag_free_monitors(cached_monitors, cached_monitor_count);
+    cached_monitors = NULL;
+    cached_monitor_count = 0;
+    if (!connect_display()) return AG_UNAVAILABLE;
+    if (!backend->monitors) return AG_UNSUPPORTED;
+    struct ag_monitor *list = NULL;
+    int32_t count = 0;
+    int rc = backend->monitors(&list, &count);
+    if (rc < 0) {
+        ag_free_monitors(list, count);
+        return rc;
+    }
+    cached_monitors = list;
+    cached_monitor_count = count;
+    return count;
+}
+
+const char *ag_monitor_name(int32_t index)
+{
+    if (index < 0 || index >= cached_monitor_count || !cached_monitors) return NULL;
+    return cached_monitors[index].name ? cached_monitors[index].name : "";
+}
+
+int32_t ag_monitor_info(int32_t index, float *bx, float *by, float *bw, float *bh,
+                        float *wx, float *wy, float *ww, float *wh,
+                        float *scale, int32_t *primary)
+{
+    if (index < 0 || index >= cached_monitor_count || !cached_monitors) return AG_INVALID;
+    const struct ag_monitor *m = &cached_monitors[index];
+    if (bx) *bx = m->bx;
+    if (by) *by = m->by;
+    if (bw) *bw = m->bw;
+    if (bh) *bh = m->bh;
+    if (wx) *wx = m->wx;
+    if (wy) *wy = m->wy;
+    if (ww) *ww = m->ww;
+    if (wh) *wh = m->wh;
+    if (scale) *scale = m->scale;
+    if (primary) *primary = m->primary ? 1 : 0;
+    return 0;
 }
 
 int32_t ag_request_redraw(int64_t id)
@@ -107,6 +189,12 @@ void ag_payload(struct ag_event event, const char *bytes, size_t length)
 void ag_input(struct ag_window *w, int kind, int action, int code, int modifiers,
               int raw_key, float x, float y, float dx, float dy)
 {
+    if (w && (kind == AG_POINTER || kind == AG_SCROLL || kind == AG_KEY ||
+              kind == AG_TEXT_INPUT || kind == AG_IME_START || kind == AG_IME_UPDATE ||
+              kind == AG_IME_COMMIT || kind == AG_GESTURE || kind == AG_FILES_DROPPED) &&
+        ag_window_has_modal_child(w->id)) {
+        return;
+    }
     ag_payload((struct ag_event){ w->id, kind, action, code, modifiers, raw_key, x, y, dx, dy }, NULL, 0);
 }
 
@@ -142,9 +230,11 @@ void ag_scale(struct ag_window *w, float scale)
 
 void ag_focus(struct ag_window *w, bool focused)
 {
+    if (focused && ag_window_has_modal_child(w->id)) return;
     if (w->focused == focused) return;
     w->focused = focused;
     ag_emit(w, focused ? AG_FOCUSED : AG_UNFOCUSED, 0, 0);
+    ag_a11y_window_focus(w->id, focused);
 }
 
 static bool size_valid(float width, float height)
@@ -159,20 +249,24 @@ static float constrain(float value, float min, float max)
     return value;
 }
 
-int64_t ag_add_window(const char *title, float width, float height, float min_width, float min_height,
-                float max_width, float max_height, int32_t resizable, int32_t decorations,
-                int32_t visible, int32_t fullscreen)
+int64_t ag_add_child_window(int64_t parent_id, int32_t modal, const char *title, float width, float height,
+                float min_width, float min_height, float max_width, float max_height,
+                int32_t resizable, int32_t decorations, int32_t visible, int32_t fullscreen)
 {
     if (!title || !size_valid(width, height) ||
         ((min_width != 0 || min_height != 0) && !size_valid(min_width, min_height)) ||
         ((max_width != 0 || max_height != 0) && !size_valid(max_width, max_height)) ||
         (max_width && (min_width > max_width || min_height > max_height))) return AG_INVALID;
+    if (parent_id < 0) return AG_INVALID;
+    if (parent_id > 0 && !find_window(parent_id)) return AG_CLOSED;
     if (!connect_display()) return AG_UNAVAILABLE;
     if (next_id == INT64_MAX) return AG_UNAVAILABLE;
     struct ag_window *w = calloc(1, sizeof *w);
     if (!w) return AG_UNAVAILABLE;
     *w = (struct ag_window){
         .id = next_id++,
+        .parent_id = parent_id,
+        .modal = (parent_id > 0 && modal != 0),
         .width = constrain(width, min_width, max_width), .height = constrain(height, min_height, max_height),
         .scale = 1, .min_width = min_width, .min_height = min_height,
         .max_width = max_width, .max_height = max_height, .resizable = resizable != 0,
@@ -185,11 +279,20 @@ int64_t ag_add_window(const char *title, float width, float height, float min_wi
     }
     w->next = windows;
     windows = w;
+    ag_a11y_window_opened(w, title);
     ag_emit(w, AG_OPENED, 0, 0);
     ag_emit(w, AG_RESIZED, w->width, w->height);
     if (w->focused) ag_emit(w, AG_FOCUSED, 0, 0);
     if (w->visible) ag_emit(w, AG_REDRAW, 0, 0);
     return w->id;
+}
+
+int64_t ag_add_window(const char *title, float width, float height, float min_width, float min_height,
+                float max_width, float max_height, int32_t resizable, int32_t decorations,
+                int32_t visible, int32_t fullscreen)
+{
+    return ag_add_child_window(0, 0, title, width, height, min_width, min_height, max_width, max_height,
+                               resizable, decorations, visible, fullscreen);
 }
 
 int32_t ag_close(int64_t id)
@@ -198,6 +301,7 @@ int32_t ag_close(int64_t id)
     while (*link && (*link)->id != id) link = &(*link)->next;
     if (!*link) return AG_CLOSED;
     struct ag_window *w = *link;
+    ag_a11y_window_closed(w->id);
     ag_renderer_destroy_window(w->id);
     int rc = backend->close(w);
     if (rc < 0) return rc;
@@ -256,6 +360,15 @@ int32_t ag_is_focused(int64_t id)
     return w ? w->focused : AG_CLOSED;
 }
 
+int32_t ag_take_modal_attention(int64_t id)
+{
+    struct ag_window *w = find_window(id);
+    if (!w) return AG_CLOSED;
+    if (!w->attention_pending) return 0;
+    w->attention_pending = false;
+    return 1;
+}
+
 float ag_scale_factor(int64_t id)
 {
     struct ag_window *w = find_window(id);
@@ -266,10 +379,12 @@ static struct ag_event next_event(int64_t timeout_ms)
 {
     free(delivered);
     delivered = NULL;
+    ag_a11y_pump();
     if (!head && !event_allocation_failed) {
         if (!connect_display()) return (struct ag_event){ .kind = AG_UNAVAILABLE };
         int rc = backend->pump(timeout_ms);
         if (rc < 0) return (struct ag_event){ .kind = rc };
+        ag_a11y_pump();
     }
     if (head) {
         struct event_node *node = head;
@@ -422,6 +537,10 @@ int32_t ag_end_frame(int64_t id)
 {
     struct ag_window *w = find_window(id);
     if (!w) return AG_CLOSED;
+    if (w->unconfigured) {
+        ag_renderer_cancel(id);
+        return 0;
+    }
     bool gpu_presented = false;
     int rc = ag_renderer_end_window(id, w->visible, &gpu_presented);
     if (rc < 0) return rc;

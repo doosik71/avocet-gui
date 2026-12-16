@@ -119,6 +119,42 @@ static int hex_digit(char ch)
     return -1;
 }
 
+char *ag_linux_decode_file_uri(const char *line, size_t len)
+{
+    if (!line || len < 7 || memcmp(line, "file://", 7) != 0) return NULL;
+    line += 7;
+    len -= 7;
+    if (len >= 9 && memcmp(line, "localhost", 9) == 0 && (len == 9 || line[9] == '/')) {
+        line += 9;
+        len -= 9;
+    }
+    if (len == 0 || line[0] != '/') return NULL;
+    char *decoded = malloc(len + 1);
+    if (!decoded) return NULL;
+    size_t out = 0;
+    for (size_t i = 0; i < len; ++i) {
+        if (line[i] == '%' && i + 2 < len) {
+            int hi = hex_digit(line[i + 1]);
+            int lo = hex_digit(line[i + 2]);
+            if (hi >= 0 && lo >= 0) {
+                int value = (hi << 4) | lo;
+                if (value == 0) { free(decoded); return NULL; }
+                decoded[out++] = (char)value;
+                i += 2;
+                continue;
+            }
+        }
+        if (line[i] == '\0') { free(decoded); return NULL; }
+        decoded[out++] = line[i];
+    }
+    if (out == 0) {
+        free(decoded);
+        return NULL;
+    }
+    decoded[out] = '\0';
+    return decoded;
+}
+
 void ag_linux_emit_uri_list(struct ag_window *w, float x, float y, const char *data, size_t length)
 {
     if (!w || !data || !length) return;
@@ -132,49 +168,21 @@ void ag_linux_emit_uri_list(struct ag_window *w, float x, float y, const char *d
         size_t next = end;
         while (next < length && (data[next] == '\n' || data[next] == '\r')) ++next;
         if (end > pos && data[pos] != '#') {
-            const char *line = data + pos;
-            size_t len = end - pos;
-            if (len >= 7 && memcmp(line, "file://", 7) == 0) {
-                line += 7;
-                len -= 7;
-                if (len >= 9 && memcmp(line, "localhost", 9) == 0 && (len == 9 || line[9] == '/')) {
-                    line += 9;
-                    len -= 9;
-                }
-                if (len > 0 && line[0] == '/') {
-                    char *decoded = malloc(len + 1);
-                    if (!decoded) break;
-                    size_t out = 0;
-                    bool valid = true;
-                    for (size_t i = 0; i < len; ++i) {
-                        if (line[i] == '%' && i + 2 < len) {
-                            int hi = hex_digit(line[i + 1]);
-                            int lo = hex_digit(line[i + 2]);
-                            if (hi >= 0 && lo >= 0) {
-                                int value = (hi << 4) | lo;
-                                if (value == 0) { valid = false; break; }
-                                decoded[out++] = (char)value;
-                                i += 2;
-                                continue;
-                            }
-                        }
-                        if (line[i] == '\0') { valid = false; break; }
-                        decoded[out++] = line[i];
+            char *decoded = ag_linux_decode_file_uri(data + pos, end - pos);
+            if (decoded) {
+                size_t out = strlen(decoded);
+                if (out > 0 && out < SIZE_MAX - size - 1) {
+                    char *grown = realloc(paths, size + out + 1);
+                    if (!grown) {
+                        free(decoded);
+                        break;
                     }
-                    decoded[out] = '\0';
-                    if (valid && out > 0 && out < SIZE_MAX - size - 1) {
-                        char *grown = realloc(paths, size + out + 1);
-                        if (!grown) {
-                            free(decoded);
-                            break;
-                        }
-                        paths = grown;
-                        memcpy(paths + size, decoded, out + 1);
-                        size += out + 1;
-                        ++collected;
-                    }
-                    free(decoded);
+                    paths = grown;
+                    memcpy(paths + size, decoded, out + 1);
+                    size += out + 1;
+                    ++collected;
                 }
+                free(decoded);
             }
         }
         pos = next;

@@ -79,7 +79,7 @@ pub fn main() -> i32 {
 avocet run examples/m2/solid_resize
 ```
 
-선언형 뷰와 메시지 처리는 [실행 가능한 M4 카운터 예제](examples/m4/README.md)에서, IME·편집·클립보드·드래그 앤 드롭·포커스 이동은 [M5 입력 예제](examples/m5/README.md)에서, GPU 렌더링과 성능 벤치마크는 [M6 GPU 예제](examples/m6/README.md)와 [M6 성능 보고서](docs/reports/m6-performance.md)에서, 가상화 목록·표·탐색/오버레이 위젯·애니메이션·그림판 캔버스는 [M7 고급 위젯 예제](examples/m7/README.md)에서 확인할 수 있습니다. `gui.run`의 사용 형태는 [카운터 설계 예제](examples/design/counter.avo)에 있습니다.
+선언형 뷰와 메시지 처리는 [실행 가능한 M4 카운터 예제](examples/m4/README.md)에서, IME·편집·클립보드·드래그 앤 드롭·포커스 이동은 [M5 입력 예제](examples/m5/README.md)에서, GPU 렌더링과 성능 벤치마크는 [M6 GPU 예제](examples/m6/README.md)와 [M6 성능 보고서](docs/reports/m6-performance.md)에서, 가상화 목록·표·탐색/오버레이 위젯·애니메이션·그림판 캔버스는 [M7 고급 위젯 예제](examples/m7/README.md)에서, 접근성 트리·다중 창·모달 창·OS 대화상자·모니터별 DPI는 [M8 통합 예제](examples/m8/README.md)에서 확인할 수 있습니다. `gui.run`의 사용 형태는 [카운터 설계 예제](examples/design/counter.avo)에 있습니다.
 
 ## 설계 원칙
 
@@ -174,7 +174,6 @@ C 계층의 경계는 내부 구현이므로, FFI 기능이 늘어나 경계를 
 
 ARM64와 macOS는 현재 범위에 포함하지 않습니다. 플랫폼별 코드는 `native/` 아래에만 두어 이후 추가할 수 있게 합니다.
 
-
 ## extern 기반 개발 전략
 
 공개 API 전체를 먼저 `pub extern fn`으로 선언하고, 구현할 때 `extern`을 지우고 본문을 채웁니다.
@@ -233,9 +232,53 @@ avocet-gui/
 
 ## 요구 사항
 
-- [Avocet](https://github.com/avocet-lang/avocet) 0.1.1 개발 빌드 이상과 Node.js 24
+- [Avocet](https://github.com/doosik71/avocet) 0.1.1 개발 빌드 이상과 Node.js 24
 - Windows는 Windows SDK가 포함된 MSVC 또는 MinGW-w64와 CMake 3.24 이상을 사용합니다.
-- Linux는 GCC 또는 Clang, CMake 3.24 이상, pkg-config, `libwayland-dev`, `libxkbcommon-dev`, `libx11-dev`, `wayland-protocols` 1.31 이상을 사용합니다.
+- Windows 네이티브 빌드는 CMake 3.24 이상, FreeType, HarfBuzz도 필요합니다.
+- Linux는 GCC 또는 Clang, CMake 3.24 이상, pkg-config, Wayland/X11 개발 파일, FreeType, HarfBuzz, fontconfig, `wayland-protocols` 1.31 이상을 사용합니다.
+
+### 환경 준비 명령
+
+아래 예시는 Ubuntu/Debian과 Windows 10/11의 패키지 설치 명령입니다. Avocet CLI는 [Avocet 저장소의 설치 안내](https://github.com/doosik71/avocet)대로 설치하고, `avocet --version`이 0.1.1 개발 빌드 이상을 가리키도록 합니다.
+
+Ubuntu/Debian에서 네이티브 빌드 도구와 라이브러리를 설치합니다.
+
+```sh
+sudo apt update
+sudo apt install -y build-essential cmake pkg-config git curl ca-certificates \
+  libwayland-dev libxkbcommon-dev libx11-dev libxrandr-dev wayland-protocols \
+  libharfbuzz-dev libfreetype-dev libfontconfig1-dev libvulkan-dev glslang-tools
+```
+
+배포판 저장소의 `wayland-protocols`가 1.31보다 오래된 경우 더 최신 패키지 저장소를 사용해야 합니다.
+
+Node.js 24를 설치합니다.
+
+```sh
+curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -
+sudo apt install -y nodejs
+```
+
+Windows PowerShell에서 Visual Studio 2022 C++ 빌드 도구(Windows SDK 포함), CMake, Node.js 24를 설치합니다.
+
+```powershell
+winget install --id Microsoft.VisualStudio.2022.BuildTools -e --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+winget install --id Kitware.CMake -e
+winget install --id OpenJS.NodeJS.24 -e
+```
+
+Windows CMake 빌드에는 FreeType과 HarfBuzz가 필요합니다. 아래는 vcpkg로 x64 라이브러리를 설치하고 CMake 빌드 디렉터리에 toolchain을 설정하는 예입니다. `C:\vcpkg`가 이미 있다면 clone 단계는 건너뜁니다.
+
+```powershell
+git clone https://github.com/microsoft/vcpkg C:\vcpkg
+& C:\vcpkg\bootstrap-vcpkg.bat
+& C:\vcpkg\vcpkg.exe install freetype harfbuzz:x64-windows
+cmake -S native -B native/build/windows `
+  -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake `
+  -DVCPKG_TARGET_TRIPLET=x64-windows
+```
+
+설치가 끝나면 저장소 루트에서 아래 빌드 명령을 사용합니다. Linux는 `native/build/linux`, Windows는 위에서 설정한 `native/build/windows`를 사용합니다.
 
 저장소 루트에서 한 명령으로 C 계층과 저수준 예제를 빌드하고 실행할 수 있습니다.
 

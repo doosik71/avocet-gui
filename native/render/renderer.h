@@ -20,6 +20,7 @@ int32_t ag_renderer_fill_rects_batch(int64_t window, const float *rects, int64_t
 const char *ag_renderer_name(void);
 bool ag_renderer_is_gpu(void);
 void ag_renderer_destroy_window(int64_t window);
+void ag_renderer_invalidate_window(int64_t window);
 int32_t ag_renderer_end_offscreen(uint8_t *rgba_out, int64_t byte_count);
 int32_t ag_renderer_end_window(int64_t window, bool visible, bool *gpu_presented_out);
 int32_t ag_renderer_copy_fill_to_stroke(int64_t window);

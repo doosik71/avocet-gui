@@ -2,12 +2,16 @@
 #include <X11/Xatom.h>
 #include <X11/XKBlib.h>
 #include <X11/Xlib.h>
+#include <X11/Xresource.h>
 #include <X11/Xutil.h>
 #include <X11/cursorfont.h>
+#include <X11/extensions/Xrandr.h>
 #include <errno.h>
 #include <limits.h>
 #include <locale.h>
+#include <math.h>
 #include <poll.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
@@ -36,7 +40,9 @@ struct x_window {
 static Display *display;
 static XIM input_method;
 static int screen;
-static Atom protocols, delete_window, net_name, utf8, net_state, net_fullscreen, motif_hints;
+static Atom protocols, delete_window, net_name, utf8, net_state, net_fullscreen, net_modal, net_workarea, net_active_window, motif_hints;
+static bool has_randr;
+static int randr_event_base;
 static Atom atom_clipboard, atom_targets, atom_text_utf8, atom_png, atom_clipboard_prop, atom_incr;
 static Atom atom_xdnd_aware, atom_xdnd_enter, atom_xdnd_position, atom_xdnd_status, atom_xdnd_leave;
 static Atom atom_xdnd_drop, atom_xdnd_finished, atom_xdnd_selection, atom_xdnd_type_list;
@@ -61,7 +67,15 @@ static bool connect_x11(void)
     utf8 = XInternAtom(display, "UTF8_STRING", False);
     net_state = XInternAtom(display, "_NET_WM_STATE", False);
     net_fullscreen = XInternAtom(display, "_NET_WM_STATE_FULLSCREEN", False);
+    net_modal = XInternAtom(display, "_NET_WM_STATE_MODAL", False);
+    net_workarea = XInternAtom(display, "_NET_WORKAREA", False);
+    net_active_window = XInternAtom(display, "_NET_ACTIVE_WINDOW", False);
     motif_hints = XInternAtom(display, "_MOTIF_WM_HINTS", False);
+    int rr_err = 0;
+    has_randr = XRRQueryExtension(display, &randr_event_base, &rr_err) != 0;
+    if (has_randr) {
+        XRRSelectInput(display, RootWindow(display, screen), RRScreenChangeNotifyMask);
+    }
     atom_clipboard = XInternAtom(display, "CLIPBOARD", False);
     atom_targets = XInternAtom(display, "TARGETS", False);
     atom_text_utf8 = XInternAtom(display, "text/plain;charset=utf-8", False);
@@ -300,6 +314,152 @@ static int title_x11(struct ag_window *w, const char *title)
     return 0;
 }
 
+static float x11_global_scale(void)
+{
+    const char *env = getenv("AVOCET_GUI_SCALE");
+    if (!env || !*env) env = getenv("GDK_SCALE");
+    if (!env || !*env) env = getenv("QT_SCALE_FACTOR");
+    if (env && *env) {
+        char *end = NULL;
+        float parsed = strtof(env, &end);
+        if (end && end != env && isfinite(parsed) && parsed >= 0.5f && parsed <= 8.0f) return parsed;
+    }
+    char *rms = XResourceManagerString(display);
+    if (rms) {
+        XrmInitialize();
+        XrmDatabase db = XrmGetStringDatabase(rms);
+        if (db) {
+            char *type = NULL;
+            XrmValue val;
+            if (XrmGetResource(db, "Xft.dpi", "Xft.Dpi", &type, &val) && val.addr) {
+                char *end = NULL;
+                float dpi = strtof(val.addr, &end);
+                XrmDestroyDatabase(db);
+                if (end && end != val.addr && isfinite(dpi) && dpi >= 48.0f && dpi <= 768.0f) {
+                    return dpi / 96.0f;
+                }
+            } else {
+                XrmDestroyDatabase(db);
+            }
+        }
+    }
+    return 1.0f;
+}
+
+static bool x11_workarea(int *wx, int *wy, int *ww, int *wh)
+{
+    Atom actual_type = None;
+    int actual_format = 0;
+    unsigned long nitems = 0, bytes_after = 0;
+    unsigned char *prop = NULL;
+    if (XGetWindowProperty(display, RootWindow(display, screen), net_workarea, 0, 4, False,
+                           XA_CARDINAL, &actual_type, &actual_format, &nitems, &bytes_after, &prop) == Success &&
+        prop && actual_format == 32 && nitems >= 4) {
+        const long *vals = (const long *)prop;
+        *wx = (int)vals[0];
+        *wy = (int)vals[1];
+        *ww = (int)vals[2];
+        *wh = (int)vals[3];
+        XFree(prop);
+        return true;
+    }
+    if (prop) XFree(prop);
+    return false;
+}
+
+static int monitors_x11(struct ag_monitor **out, int32_t *count_out)
+{
+    if (!display) return AG_UNAVAILABLE;
+    float base_scale = x11_global_scale();
+    int work_x = 0, work_y = 0, work_w = 0, work_h = 0;
+    bool has_work = x11_workarea(&work_x, &work_y, &work_w, &work_h);
+
+    if (has_randr) {
+        int count = 0;
+        XRRMonitorInfo *infos = XRRGetMonitors(display, RootWindow(display, screen), True, &count);
+        if (infos && count > 0) {
+            struct ag_monitor *list = calloc((size_t)count, sizeof *list);
+            if (!list) {
+                XRRFreeMonitors(infos);
+                return AG_UNAVAILABLE;
+            }
+            for (int i = 0; i < count; ++i) {
+                struct ag_monitor *m = &list[i];
+                char *atom_name = infos[i].name ? XGetAtomName(display, infos[i].name) : NULL;
+                if (atom_name) {
+                    m->name = strdup(atom_name);
+                    XFree(atom_name);
+                } else {
+                    char fallback[64];
+                    snprintf(fallback, sizeof fallback, "X11 Monitor %d", i + 1);
+                    m->name = strdup(fallback);
+                }
+                float scale = base_scale;
+                m->bx = (float)infos[i].x / scale;
+                m->by = (float)infos[i].y / scale;
+                m->bw = (float)infos[i].width / scale;
+                m->bh = (float)infos[i].height / scale;
+                if (has_work) {
+                    int ix0 = infos[i].x > work_x ? infos[i].x : work_x;
+                    int iy0 = infos[i].y > work_y ? infos[i].y : work_y;
+                    int ix1 = (infos[i].x + infos[i].width) < (work_x + work_w) ? (infos[i].x + infos[i].width) : (work_x + work_w);
+                    int iy1 = (infos[i].y + infos[i].height) < (work_y + work_h) ? (infos[i].y + infos[i].height) : (work_y + work_h);
+                    if (ix1 > ix0 && iy1 > iy0) {
+                        m->wx = (float)ix0 / scale;
+                        m->wy = (float)iy0 / scale;
+                        m->ww = (float)(ix1 - ix0) / scale;
+                        m->wh = (float)(iy1 - iy0) / scale;
+                    } else {
+                        m->wx = m->bx; m->wy = m->by; m->ww = m->bw; m->wh = m->bh;
+                    }
+                } else {
+                    m->wx = m->bx; m->wy = m->by; m->ww = m->bw; m->wh = m->bh;
+                }
+                m->scale = scale;
+                m->primary = infos[i].primary != 0;
+            }
+            XRRFreeMonitors(infos);
+            bool any_primary = false;
+            for (int i = 0; i < count; ++i) if (list[i].primary) any_primary = true;
+            if (!any_primary) list[0].primary = true;
+            *out = list;
+            *count_out = (int32_t)count;
+            return 0;
+        }
+        if (infos) XRRFreeMonitors(infos);
+    }
+
+    struct ag_monitor *single = calloc(1, sizeof *single);
+    if (!single) return AG_UNAVAILABLE;
+    single->name = strdup("X11 Default");
+    single->scale = base_scale;
+    single->bx = 0.0f;
+    single->by = 0.0f;
+    single->bw = (float)DisplayWidth(display, screen) / base_scale;
+    single->bh = (float)DisplayHeight(display, screen) / base_scale;
+    if (has_work) {
+        single->wx = (float)work_x / base_scale;
+        single->wy = (float)work_y / base_scale;
+        single->ww = (float)work_w / base_scale;
+        single->wh = (float)work_h / base_scale;
+    } else {
+        single->wx = single->bx; single->wy = single->by;
+        single->ww = single->bw; single->wh = single->bh;
+    }
+    single->primary = true;
+    *out = single;
+    *count_out = 1;
+    return 0;
+}
+
+static void update_x11_window_scale(struct ag_window *w)
+{
+    float next = x11_global_scale();
+    if (next != w->scale) {
+        ag_scale(w, next);
+    }
+}
+
 static void size_hints(struct ag_window *w, int width, int height)
 {
     XSizeHints hints = { 0 };
@@ -310,13 +470,13 @@ static void size_hints(struct ag_window *w, int width, int height)
     } else {
         if (w->min_width) {
             hints.flags |= PMinSize;
-            hints.min_width = ag_pixels(w->min_width, 1);
-            hints.min_height = ag_pixels(w->min_height, 1);
+            hints.min_width = ag_pixels(w->min_width, w->scale);
+            hints.min_height = ag_pixels(w->min_height, w->scale);
         }
         if (w->max_width) {
             hints.flags |= PMaxSize;
-            hints.max_width = ag_pixels(w->max_width, 1);
-            hints.max_height = ag_pixels(w->max_height, 1);
+            hints.max_width = ag_pixels(w->max_width, w->scale);
+            hints.max_height = ag_pixels(w->max_height, w->scale);
         }
     }
     XSetWMNormalHints(display, state(w)->handle, &hints);
@@ -328,9 +488,10 @@ static int open_x11(struct ag_window *w, const char *title)
     if (!x) return AG_UNAVAILABLE;
     w->platform = x;
     x->owner = w;
-    int width = ag_pixels(w->width, 1), height = ag_pixels(w->height, 1);
-    w->width = (float)width;
-    w->height = (float)height;
+    w->scale = x11_global_scale();
+    int width = ag_pixels(w->width, w->scale), height = ag_pixels(w->height, w->scale);
+    w->width = (float)width / w->scale;
+    w->height = (float)height / w->scale;
     x->handle = XCreateSimpleWindow(display, RootWindow(display, screen), 0, 0, width, height, 0, 0,
                                     BlackPixel(display, screen));
     x->gc = XCreateGC(display, x->handle, 0, NULL);
@@ -354,9 +515,20 @@ static int open_x11(struct ag_window *w, const char *title)
         XChangeProperty(display, x->handle, motif_hints, motif_hints, 32, PropModeReplace,
                         (const unsigned char *)hints, 5);
     }
-    if (w->fullscreen) {
+    if (w->parent_id > 0) {
+        struct ag_window *parent = ag_find_window(w->parent_id);
+        if (parent && parent->platform) {
+            Window parent_xid = state(parent)->handle;
+            if (parent_xid) XSetTransientForHint(display, x->handle, parent_xid);
+        }
+    }
+    Atom states[2];
+    int state_count = 0;
+    if (w->fullscreen) states[state_count++] = net_fullscreen;
+    if (w->modal) states[state_count++] = net_modal;
+    if (state_count > 0) {
         XChangeProperty(display, x->handle, net_state, XA_ATOM, 32, PropModeReplace,
-                        (const unsigned char *)&net_fullscreen, 1);
+                        (const unsigned char *)states, state_count);
     }
     x->next = windows;
     windows = x;
@@ -389,7 +561,7 @@ static int close_x11(struct ag_window *w)
 static int size_x11(struct ag_window *w, float width, float height)
 {
     if (!state(w)->handle) return AG_CLOSED;
-    int wp = ag_pixels(width, 1), hp = ag_pixels(height, 1);
+    int wp = ag_pixels(width, w->scale), hp = ag_pixels(height, w->scale);
     size_hints(w, wp, hp);
     XResizeWindow(display, state(w)->handle, wp, hp);
     XFlush(display);
@@ -399,7 +571,7 @@ static int size_x11(struct ag_window *w, float width, float height)
 static int position_x11(struct ag_window *w, float x, float y)
 {
     if (!state(w)->handle) return AG_CLOSED;
-    XMoveWindow(display, state(w)->handle, (int)x, (int)y);
+    XMoveWindow(display, state(w)->handle, (int)(x * w->scale), (int)(y * w->scale));
     XFlush(display);
     return 0;
 }
@@ -676,6 +848,26 @@ static int read_window_property(Window win, Atom property, uint8_t **out_data, s
     return 1;
 }
 
+static void raise_modal_child_x11(struct ag_window *w)
+{
+    struct ag_window *modal = ag_window_modal_child(w->id);
+    if (!modal || !modal->platform) return;
+    Window mh = state(modal)->handle;
+    if (!mh) return;
+    XRaiseWindow(display, mh);
+    XEvent ev = { 0 };
+    ev.xclient = (XClientMessageEvent){
+        .type = ClientMessage, .display = display, .window = mh,
+        .message_type = net_active_window, .format = 32,
+        .data.l = { 1, CurrentTime, (long)state(w)->handle, 0, 0 }
+    };
+    XSendEvent(display, RootWindow(display, screen), False,
+               SubstructureNotifyMask | SubstructureRedirectMask, &ev);
+    XSetInputFocus(display, mh, RevertToParent, CurrentTime);
+    XFlush(display);
+    ag_request_modal_attention(modal);
+}
+
 static void dispatch(XEvent *event)
 {
     if (event->type == SelectionRequest) {
@@ -687,6 +879,13 @@ static void dispatch(XEvent *event)
         owned_clipboard = NULL;
         owned_clipboard_size = 0;
         owned_clipboard_png = false;
+        return;
+    }
+    if (has_randr && event->type == randr_event_base + RRScreenChangeNotify) {
+        XRRUpdateConfiguration(event);
+        for (struct x_window *item = windows; item; item = item->next) {
+            update_x11_window_scale(item->owner);
+        }
         return;
     }
     struct x_window *x = windows;
@@ -747,7 +946,9 @@ static void dispatch(XEvent *event)
         ag_emit(w, AG_CLOSE_REQUESTED, 0, 0);
         break;
     case ConfigureNotify: {
-        float width = (float)event->xconfigure.width, height = (float)event->xconfigure.height;
+        update_x11_window_scale(w);
+        float width = (float)event->xconfigure.width / w->scale;
+        float height = (float)event->xconfigure.height / w->scale;
         ag_resize(w, width, height);
         Window child;
         int px, py;
@@ -755,7 +956,7 @@ static void dispatch(XEvent *event)
             (px != x->x || py != x->y)) {
             x->x = px;
             x->y = py;
-            ag_emit(w, AG_MOVED, (float)px, (float)py);
+            ag_emit(w, AG_MOVED, (float)px / w->scale, (float)py / w->scale);
         }
         break;
     }
@@ -769,6 +970,10 @@ static void dispatch(XEvent *event)
     case FocusIn:
     case FocusOut:
         if (event->xfocus.mode == NotifyGrab || event->xfocus.mode == NotifyUngrab) break;
+        if (event->type == FocusIn && ag_window_has_modal_child(w->id)) {
+            raise_modal_child_x11(w);
+            break;
+        }
         if (x->input) {
             if (event->type == FocusIn) XSetICFocus(x->input);
             else XUnsetICFocus(x->input);
@@ -779,20 +984,26 @@ static void dispatch(XEvent *event)
     case EnterNotify:
     case LeaveNotify:
         ag_input(w, AG_POINTER, event->type == EnterNotify ? AG_POINTER_ENTER : AG_POINTER_LEAVE,
-                 0, mods(event->xcrossing.state), 0, (float)event->xcrossing.x, (float)event->xcrossing.y, 0, 0);
+                 0, mods(event->xcrossing.state), 0, (float)event->xcrossing.x / w->scale,
+                 (float)event->xcrossing.y / w->scale, 0, 0);
         break;
     case MotionNotify:
         ag_input(w, AG_POINTER, AG_POINTER_MOVE, 0, mods(event->xmotion.state), 0,
-                 (float)event->xmotion.x, (float)event->xmotion.y, 0, 0);
+                 (float)event->xmotion.x / w->scale, (float)event->xmotion.y / w->scale, 0, 0);
         break;
     case ButtonPress:
     case ButtonRelease: {
+        if (event->type == ButtonPress && ag_window_has_modal_child(w->id)) {
+            raise_modal_child_x11(w);
+            break;
+        }
         XButtonEvent *button = &event->xbutton;
         if (button->button >= 4 && button->button <= 7) {
             if (event->type == ButtonPress) {
                 float dx = button->button == 6 ? -40 : button->button == 7 ? 40 : 0;
                 float dy = button->button == 4 ? -40 : button->button == 5 ? 40 : 0;
-                ag_input(w, AG_SCROLL, 0, 0, mods(button->state), 0, (float)button->x, (float)button->y, dx, dy);
+                ag_input(w, AG_SCROLL, 0, 0, mods(button->state), 0, (float)button->x / w->scale,
+                         (float)button->y / w->scale, dx, dy);
             }
             break;
         }
@@ -806,7 +1017,8 @@ static void dispatch(XEvent *event)
         default: code = (int)button->button; break;
         }
         ag_input(w, AG_POINTER, event->type == ButtonPress ? AG_POINTER_DOWN : AG_POINTER_UP,
-                 code, mods(button->state), 0, (float)button->x, (float)button->y, 0, 0);
+                 code, mods(button->state), 0, (float)button->x / w->scale,
+                 (float)button->y / w->scale, 0, 0);
         break;
     }
     case KeyPress:
@@ -890,8 +1102,8 @@ static int ime_area_x11(struct ag_window *w, float x, float y, float width, floa
     }
     if (window->input_style & XIMPreeditCallbacks) return 0;
     if (!(window->input_style & XIMPreeditPosition)) return AG_UNSUPPORTED;
-    float bottom = y + height;
-    XPoint spot = { (short)x, (short)(bottom > SHRT_MAX ? SHRT_MAX : bottom) };
+    float bottom = (y + height) * w->scale;
+    XPoint spot = { (short)(x * w->scale), (short)(bottom > SHRT_MAX ? SHRT_MAX : bottom) };
     XVaNestedList attr = XVaCreateNestedList(0, XNSpotLocation, &spot, NULL);
     if (!attr) return AG_UNAVAILABLE;
     char *failure = XSetICValues(window->input, XNPreeditAttributes, attr, NULL);
@@ -996,6 +1208,15 @@ static int clipboard_write_png_x11(const uint8_t *png, size_t size)
     return XGetSelectionOwner(display, atom_clipboard) == clipboard_window ? 0 : AG_IO;
 }
 
+static int export_handle_x11(struct ag_window *w, char *buf, size_t cap)
+{
+    if (!w || !buf || cap == 0 || !w->platform) return AG_UNSUPPORTED;
+    Window xid = state(w)->handle;
+    if (!xid) return AG_CLOSED;
+    int n = snprintf(buf, cap, "x11:%lx", (unsigned long)xid);
+    return (n > 0 && (size_t)n < cap) ? 0 : AG_INVALID;
+}
+
 const struct ag_backend ag_x11 = {
     connect_x11, open_x11, close_x11, title_x11, size_x11, position_x11,
     fullscreen_x11, minimize_x11, show_x11, pump_x11, present_x11,
@@ -1003,5 +1224,7 @@ const struct ag_backend ag_x11 = {
     .clipboard_read_text = clipboard_read_text_x11,
     .clipboard_write_text = clipboard_write_text_x11,
     .clipboard_read_png = clipboard_read_png_x11,
-    .clipboard_write_png = clipboard_write_png_x11
+    .clipboard_write_png = clipboard_write_png_x11,
+    .monitors = monitors_x11,
+    .export_handle = export_handle_x11
 };

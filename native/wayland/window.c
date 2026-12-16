@@ -5,7 +5,15 @@
 #include "text-input-v3-client-protocol.h"
 #include "viewporter-client-protocol.h"
 #include "xdg-decoration-client-protocol.h"
+#include "xdg-foreign-unstable-v2-client-protocol.h"
+#include "xdg-output-unstable-v1-client-protocol.h"
 #include "xdg-shell-client-protocol.h"
+#ifdef AVOGUI_HAS_XDG_ACTIVATION
+#include "xdg-activation-v1-client-protocol.h"
+#endif
+#ifdef AVOGUI_HAS_XDG_DIALOG
+#include "xdg-dialog-v1-client-protocol.h"
+#endif
 #include <wayland-client.h>
 #include <wayland-cursor.h>
 #include <xkbcommon/xkbcommon.h>
@@ -34,9 +42,14 @@ struct wayland_window {
     struct zxdg_toplevel_decoration_v1 *decoration;
     struct wp_viewport *viewport;
     struct wp_fractional_scale_v1 *fractional;
+    struct zxdg_exported_v2 *exported;
+    char *exported_handle;
+#ifdef AVOGUI_HAS_XDG_DIALOG
+    struct xdg_dialog_v1 *dialog;
+#endif
     struct shm_frame *frames;
     char *title;
-    bool configured, fullscreen_active, maximized, pending_frame;
+    bool configured, fullscreen_active, maximized, activated, pending_frame;
     int pending_width, pending_height, frame_count;
     float preferred_width, preferred_height;
     unsigned fractional_scale;
@@ -46,8 +59,14 @@ struct wayland_window {
 struct output {
     struct output *next;
     struct wl_output *object;
+    struct zxdg_output_v1 *xdg_output;
     uint32_t name;
     int scale;
+    int32_t x, y, mode_w, mode_h, logical_x, logical_y, logical_w, logical_h, transform;
+    bool has_logical_pos, has_logical_size;
+    char *label;
+    char *make;
+    char *model;
 };
 
 struct surface_output {
@@ -77,6 +96,18 @@ static struct xdg_wm_base *shell;
 static struct zxdg_decoration_manager_v1 *decoration_manager;
 static struct wp_fractional_scale_manager_v1 *scale_manager;
 static struct wp_viewporter *viewporter;
+static struct zxdg_output_manager_v1 *xdg_output_manager;
+static uint32_t xdg_output_manager_name;
+static struct zxdg_exporter_v2 *xdg_exporter;
+static uint32_t xdg_exporter_name;
+#ifdef AVOGUI_HAS_XDG_ACTIVATION
+static struct xdg_activation_v1 *activation_manager;
+static uint32_t activation_manager_name;
+#endif
+#ifdef AVOGUI_HAS_XDG_DIALOG
+static struct xdg_wm_dialog_v1 *dialog_manager;
+static uint32_t dialog_manager_name;
+#endif
 static struct wl_data_device_manager *data_device_manager;
 static uint32_t data_device_manager_name;
 static struct wl_data_device *data_device;
@@ -127,6 +158,65 @@ static int asynchronous_error;
 static int present_wayland(struct ag_window *w);
 static void cancel_touches(struct wayland_window *win);
 static struct wayland_window *state(struct ag_window *w) { return w->platform; }
+
+#ifdef AVOGUI_HAS_XDG_ACTIVATION
+struct activation_req {
+    int64_t target_id;
+};
+
+static void activation_token_done(void *data, struct xdg_activation_token_v1 *tok, const char *token)
+{
+    struct activation_req *req = data;
+    if (activation_manager && token && *token) {
+        struct ag_window *target = ag_find_window(req->target_id);
+        if (target && target->platform && state(target)->surface) {
+            xdg_activation_v1_activate(activation_manager, token, state(target)->surface);
+            wl_display_flush(display);
+        }
+    }
+    xdg_activation_token_v1_destroy(tok);
+    free(req);
+}
+
+static const struct xdg_activation_token_v1_listener activation_token_listener = {
+    .done = activation_token_done
+};
+#endif
+
+static void raise_modal_child(struct wayland_window *parent_win, uint32_t serial)
+{
+    if (!parent_win || !parent_win->owner) return;
+    struct ag_window *modal = ag_window_modal_child(parent_win->owner->id);
+    if (!modal || !modal->platform) return;
+    struct wayland_window *mwin = state(modal);
+    if (!mwin->surface || !mwin->toplevel) return;
+    if (parent_win->toplevel) {
+        xdg_toplevel_set_parent(mwin->toplevel, parent_win->toplevel);
+    }
+#ifdef AVOGUI_HAS_XDG_ACTIVATION
+    if (activation_manager && parent_win->surface) {
+        struct xdg_activation_token_v1 *tok = xdg_activation_v1_get_activation_token(activation_manager);
+        if (tok) {
+            struct activation_req *req = calloc(1, sizeof *req);
+            if (req) {
+                req->target_id = modal->id;
+                if (seat && serial) xdg_activation_token_v1_set_serial(tok, serial, seat);
+                xdg_activation_token_v1_set_surface(tok, parent_win->surface);
+                xdg_activation_token_v1_add_listener(tok, &activation_token_listener, req);
+                xdg_activation_token_v1_commit(tok);
+            } else {
+                xdg_activation_token_v1_destroy(tok);
+            }
+        }
+    }
+#else
+    (void)serial;
+#endif
+    wl_surface_damage_buffer(mwin->surface, 0, 0, INT32_MAX, INT32_MAX);
+    wl_surface_commit(mwin->surface);
+    wl_display_flush(display);
+    ag_request_modal_attention(modal);
+}
 
 static void clear_ime_events(void)
 {
@@ -731,10 +821,25 @@ static int present_wayland(struct ag_window *w)
     return wl_display_flush(display) < 0 && errno != EAGAIN ? AG_IO : 0;
 }
 
+static void apply_surface_scale(struct wayland_window *win)
+{
+    if (!win || !win->surface || !win->owner) return;
+    struct ag_window *w = win->owner;
+    int logical_width = ag_pixels(w->width, 1), logical_height = ag_pixels(w->height, 1);
+    if (win->viewport) {
+        wp_viewport_set_destination(win->viewport, logical_width, logical_height);
+    } else {
+        int iscale = (int)(w->scale + 0.5f);
+        if (iscale < 1) iscale = 1;
+        wl_surface_set_buffer_scale(win->surface, iscale);
+    }
+}
+
 static void update_scale(struct wayland_window *win)
 {
     if (win->fractional_scale) {
         ag_scale(win->owner, win->fractional_scale / 120.0f);
+        apply_surface_scale(win);
         return;
     }
     int scale = 1;
@@ -742,6 +847,7 @@ static void update_scale(struct wayland_window *win)
         if (m->window == win && m->output->scale > scale) scale = m->output->scale;
     }
     ag_scale(win->owner, (float)scale);
+    apply_surface_scale(win);
 }
 
 static void surface_enter(void *data, struct wl_surface *surface, struct wl_output *object)
@@ -804,7 +910,11 @@ static void configure_surface(void *data, struct xdg_surface *surface, uint32_t 
     float height = win->pending_height > 0 ? (float)win->pending_height : win->preferred_height;
     bool first = !win->configured;
     win->configured = true;
+    w->unconfigured = false;
     ag_resize(w, width, height);
+    int logical_width = ag_pixels(w->width, 1), logical_height = ag_pixels(w->height, 1);
+    xdg_surface_set_window_geometry(win->shell_surface, 0, 0, logical_width, logical_height);
+    apply_surface_scale(win);
     if (first) ag_emit(w, AG_REDRAW, 0, 0);
     if (win->pending_frame) {
         int rc = present_wayland(w);
@@ -822,10 +932,16 @@ static void configure_toplevel(void *data, struct xdg_toplevel *toplevel, int32_
     win->pending_height = height;
     win->fullscreen_active = false;
     win->maximized = false;
+    bool was_activated = win->activated;
+    win->activated = false;
     uint32_t *flag;
     wl_array_for_each(flag, states) {
         if (*flag == XDG_TOPLEVEL_STATE_FULLSCREEN) win->fullscreen_active = true;
         if (*flag == XDG_TOPLEVEL_STATE_MAXIMIZED) win->maximized = true;
+        if (*flag == XDG_TOPLEVEL_STATE_ACTIVATED) win->activated = true;
+    }
+    if (win->activated && !was_activated && ag_window_has_modal_child(win->owner->id)) {
+        raise_modal_child(win, last_serial);
     }
     if (!win->owner->fullscreen && !win->fullscreen_active && !win->maximized) {
         if (width > 0) win->preferred_width = (float)width;
@@ -896,7 +1012,16 @@ static void unmap(struct wayland_window *win)
     ag_renderer_destroy_window(win->owner->id);
     win->owner->native_handle = 0;
     win->owner->gpu_presented = false;
+    win->owner->unconfigured = false;
     if (win->decoration) zxdg_toplevel_decoration_v1_destroy(win->decoration);
+#ifdef AVOGUI_HAS_XDG_DIALOG
+    if (win->dialog) xdg_dialog_v1_destroy(win->dialog);
+    win->dialog = NULL;
+#endif
+    if (win->exported) zxdg_exported_v2_destroy(win->exported);
+    free(win->exported_handle);
+    win->exported = NULL;
+    win->exported_handle = NULL;
     if (win->fractional) wp_fractional_scale_v1_destroy(win->fractional);
     if (win->viewport) wp_viewport_destroy(win->viewport);
     if (win->toplevel) xdg_toplevel_destroy(win->toplevel);
@@ -910,7 +1035,7 @@ static void unmap(struct wayland_window *win)
     win->viewport = NULL;
     win->pending_width = win->pending_height = 0;
     win->fractional_scale = 0;
-    win->configured = win->fullscreen_active = win->maximized = win->pending_frame = false;
+    win->configured = win->fullscreen_active = win->maximized = win->activated = win->pending_frame = false;
 }
 
 static int map_window(struct wayland_window *win)
@@ -920,6 +1045,7 @@ static int map_window(struct wayland_window *win)
     win->owner->native_display = display;
     win->owner->native_handle = (uintptr_t)win->surface;
     win->owner->surface_kind = 2;
+    win->owner->unconfigured = true;
     wl_surface_add_listener(win->surface, &surface_listener, win);
     win->shell_surface = xdg_wm_base_get_xdg_surface(shell, win->surface);
     if (!win->shell_surface) goto failed;
@@ -929,6 +1055,19 @@ static int map_window(struct wayland_window *win)
     xdg_toplevel_add_listener(win->toplevel, &toplevel_listener, win);
     xdg_toplevel_set_title(win->toplevel, win->title);
     xdg_toplevel_set_app_id(win->toplevel, "avocet-gui");
+    if (win->owner->parent_id > 0) {
+        struct ag_window *parent = ag_find_window(win->owner->parent_id);
+        if (parent && parent->platform) {
+            struct wayland_window *pwin = state(parent);
+            if (pwin->toplevel) xdg_toplevel_set_parent(win->toplevel, pwin->toplevel);
+        }
+    }
+#ifdef AVOGUI_HAS_XDG_DIALOG
+    if (win->owner->modal && dialog_manager) {
+        win->dialog = xdg_wm_dialog_v1_get_xdg_dialog(dialog_manager, win->toplevel);
+        if (win->dialog) xdg_dialog_v1_set_modal(win->dialog);
+    }
+#endif
     size_hints(win);
     if (win->owner->fullscreen) xdg_toplevel_set_fullscreen(win->toplevel, NULL);
     if (decoration_manager) {
@@ -1148,6 +1287,10 @@ static void pointer_button(void *data, struct wl_pointer *object, uint32_t seria
 {
     (void)data; (void)object; (void)time;
     last_serial = serial;
+    if (pressed && mouse_window && ag_window_has_modal_child(mouse_window->owner->id)) {
+        raise_modal_child(mouse_window, serial);
+        return;
+    }
     int code;
     switch (button) {
     case 0x110: code = AG_PRIMARY; break;   /* Linux BTN_LEFT */
@@ -1239,6 +1382,10 @@ static void keyboard_enter(void *data, struct wl_keyboard *object, uint32_t seri
     (void)data; (void)object; (void)keys;
     last_serial = serial;
     key_window = surface ? wl_surface_get_user_data(surface) : NULL;
+    if (key_window && ag_window_has_modal_child(key_window->owner->id)) {
+        raise_modal_child(key_window, serial);
+        return;
+    }
     if (key_window) ag_focus(key_window->owner, true);
 }
 
@@ -1336,6 +1483,10 @@ static void touch_down(void *data, struct wl_touch *object, uint32_t serial, uin
     last_serial = serial;
     struct wayland_window *win = surface ? wl_surface_get_user_data(surface) : NULL;
     if (!win) return;
+    if (ag_window_has_modal_child(win->owner->id)) {
+        raise_modal_child(win, serial);
+        return;
+    }
     struct touch_point *point = malloc(sizeof *point);
     if (!point) return;
     *point = (struct touch_point){ touches, win, id, (float)wl_fixed_to_double(x), (float)wl_fixed_to_double(y) };
@@ -1476,17 +1627,82 @@ static void seat_label(void *data, struct wl_seat *object, const char *name)
 
 static const struct wl_seat_listener seat_listener = { .capabilities = seat_caps, .name = seat_label };
 
+static void xdg_output_logical_position(void *data, struct zxdg_output_v1 *obj, int32_t x, int32_t y)
+{
+    (void)obj;
+    struct output *output = data;
+    output->logical_x = x;
+    output->logical_y = y;
+    output->has_logical_pos = true;
+}
+
+static void xdg_output_logical_size(void *data, struct zxdg_output_v1 *obj, int32_t w, int32_t h)
+{
+    (void)obj;
+    struct output *output = data;
+    output->logical_w = w;
+    output->logical_h = h;
+    output->has_logical_size = true;
+}
+
+static void xdg_output_done(void *data, struct zxdg_output_v1 *obj)
+{
+    (void)data; (void)obj;
+}
+
+static void xdg_output_name(void *data, struct zxdg_output_v1 *obj, const char *name)
+{
+    (void)obj;
+    struct output *output = data;
+    if (name && *name && !output->label) output->label = strdup(name);
+}
+
+static void xdg_output_description(void *data, struct zxdg_output_v1 *obj, const char *desc)
+{
+    (void)data; (void)obj; (void)desc;
+}
+
+static const struct zxdg_output_v1_listener xdg_output_listener = {
+    .logical_position = xdg_output_logical_position,
+    .logical_size = xdg_output_logical_size,
+    .done = xdg_output_done,
+    .name = xdg_output_name,
+    .description = xdg_output_description
+};
+
+static void bind_xdg_output(struct output *output)
+{
+    if (!xdg_output_manager || !output || output->xdg_output) return;
+    output->xdg_output = zxdg_output_manager_v1_get_xdg_output(xdg_output_manager, output->object);
+    if (output->xdg_output) zxdg_output_v1_add_listener(output->xdg_output, &xdg_output_listener, output);
+}
+
 static void output_geometry(void *data, struct wl_output *object, int32_t x, int32_t y, int32_t width, int32_t height,
                             int32_t subpixel, const char *make, const char *model, int32_t transform)
 {
-    (void)data; (void)object; (void)x; (void)y; (void)width; (void)height;
-    (void)subpixel; (void)make; (void)model; (void)transform;
+    (void)object; (void)width; (void)height; (void)subpixel;
+    struct output *output = data;
+    output->x = x;
+    output->y = y;
+    output->transform = transform;
+    free(output->make);
+    free(output->model);
+    output->make = make && *make ? strdup(make) : NULL;
+    output->model = model && *model ? strdup(model) : NULL;
 }
 
 static void output_mode(void *data, struct wl_output *object, uint32_t flags, int32_t width, int32_t height,
                         int32_t refresh)
 {
-    (void)data; (void)object; (void)flags; (void)width; (void)height; (void)refresh;
+    (void)object; (void)refresh;
+    struct output *output = data;
+    if (flags & WL_OUTPUT_MODE_CURRENT) {
+        output->mode_w = width;
+        output->mode_h = height;
+    } else if (output->mode_w == 0 && output->mode_h == 0) {
+        output->mode_w = width;
+        output->mode_h = height;
+    }
 }
 
 static void output_done(void *data, struct wl_output *object)
@@ -1504,8 +1720,24 @@ static void output_scale(void *data, struct wl_output *object, int32_t scale)
     }
 }
 
+static void output_name(void *data, struct wl_output *object, const char *name)
+{
+    (void)object;
+    struct output *output = data;
+    if (name && *name) {
+        free(output->label);
+        output->label = strdup(name);
+    }
+}
+
+static void output_description(void *data, struct wl_output *object, const char *desc)
+{
+    (void)data; (void)object; (void)desc;
+}
+
 static const struct wl_output_listener output_listener = {
-    .geometry = output_geometry, .mode = output_mode, .done = output_done, .scale = output_scale
+    .geometry = output_geometry, .mode = output_mode, .done = output_done, .scale = output_scale,
+    .name = output_name, .description = output_description
 };
 
 static void global(void *data, struct wl_registry *reg, uint32_t name, const char *iface, uint32_t version)
@@ -1524,6 +1756,26 @@ static void global(void *data, struct wl_registry *reg, uint32_t name, const cha
         scale_manager = wl_registry_bind(reg, name, &wp_fractional_scale_manager_v1_interface, 1);
     else if (strcmp(iface, "wp_viewporter") == 0 && !viewporter)
         viewporter = wl_registry_bind(reg, name, &wp_viewporter_interface, 1);
+    else if (strcmp(iface, "zxdg_output_manager_v1") == 0 && !xdg_output_manager) {
+        xdg_output_manager = wl_registry_bind(reg, name, &zxdg_output_manager_v1_interface, version < 3 ? version : 3);
+        xdg_output_manager_name = name;
+        for (struct output *o = outputs; o; o = o->next) bind_xdg_output(o);
+    } else if (strcmp(iface, "zxdg_exporter_v2") == 0 && !xdg_exporter) {
+        xdg_exporter = wl_registry_bind(reg, name, &zxdg_exporter_v2_interface, 1);
+        xdg_exporter_name = name;
+    }
+#ifdef AVOGUI_HAS_XDG_ACTIVATION
+    else if (strcmp(iface, "xdg_activation_v1") == 0 && !activation_manager) {
+        activation_manager = wl_registry_bind(reg, name, &xdg_activation_v1_interface, 1);
+        activation_manager_name = name;
+    }
+#endif
+#ifdef AVOGUI_HAS_XDG_DIALOG
+    else if (strcmp(iface, "xdg_wm_dialog_v1") == 0 && !dialog_manager) {
+        dialog_manager = wl_registry_bind(reg, name, &xdg_wm_dialog_v1_interface, 1);
+        dialog_manager_name = name;
+    }
+#endif
     else if (strcmp(iface, "wl_data_device_manager") == 0 && !data_device_manager) {
         data_device_manager = wl_registry_bind(reg, name, &wl_data_device_manager_interface, version < 3 ? version : 3);
         data_device_manager_name = name;
@@ -1555,7 +1807,8 @@ static void global(void *data, struct wl_registry *reg, uint32_t name, const cha
         if (!output) return;
         output->name = name;
         output->scale = 1;
-        output->object = wl_registry_bind(reg, name, &wl_output_interface, version < 2 ? version : 2);
+        uint32_t ver = version < 4 ? version : 4;
+        output->object = wl_registry_bind(reg, name, &wl_output_interface, ver);
         if (!output->object) {
             free(output);
             return;
@@ -1563,12 +1816,39 @@ static void global(void *data, struct wl_registry *reg, uint32_t name, const cha
         output->next = outputs;
         outputs = output;
         wl_output_add_listener(output->object, &output_listener, output);
+        bind_xdg_output(output);
     }
 }
 
 static void remove_global(void *data, struct wl_registry *reg, uint32_t name)
 {
     (void)data; (void)reg;
+    if (xdg_exporter && name == xdg_exporter_name) {
+        zxdg_exporter_v2_destroy(xdg_exporter);
+        xdg_exporter = NULL;
+    }
+#ifdef AVOGUI_HAS_XDG_ACTIVATION
+    if (activation_manager && name == activation_manager_name) {
+        xdg_activation_v1_destroy(activation_manager);
+        activation_manager = NULL;
+    }
+#endif
+#ifdef AVOGUI_HAS_XDG_DIALOG
+    if (dialog_manager && name == dialog_manager_name) {
+        xdg_wm_dialog_v1_destroy(dialog_manager);
+        dialog_manager = NULL;
+    }
+#endif
+    if (xdg_output_manager && name == xdg_output_manager_name) {
+        for (struct output *o = outputs; o; o = o->next) {
+            if (o->xdg_output) {
+                zxdg_output_v1_destroy(o->xdg_output);
+                o->xdg_output = NULL;
+            }
+        }
+        zxdg_output_manager_v1_destroy(xdg_output_manager);
+        xdg_output_manager = NULL;
+    }
     if (gesture_manager && name == gesture_manager_name) {
         disconnect_pinch();
         zwp_pointer_gestures_v1_destroy(gesture_manager);
@@ -1608,6 +1888,10 @@ static void remove_global(void *data, struct wl_registry *reg, uint32_t name)
             membership = &member->next;
         }
     }
+    if (output->xdg_output) zxdg_output_v1_destroy(output->xdg_output);
+    free(output->label);
+    free(output->make);
+    free(output->model);
     wl_output_destroy(output->object);
     free(output);
 }
@@ -1625,8 +1909,19 @@ static bool connect_wayland(void)
     registry = wl_display_get_registry(display);
     if (xkb && registry) {
         wl_registry_add_listener(registry, &registry_listener, NULL);
-        if (wl_display_roundtrip(display) >= 0 && compositor && shm && shell) return true;
+        if (wl_display_roundtrip(display) >= 0 && compositor && shm && shell) {
+            wl_display_roundtrip(display);
+            return true;
+        }
     }
+    if (xdg_exporter) remove_global(NULL, NULL, xdg_exporter_name);
+#ifdef AVOGUI_HAS_XDG_ACTIVATION
+    if (activation_manager) remove_global(NULL, NULL, activation_manager_name);
+#endif
+#ifdef AVOGUI_HAS_XDG_DIALOG
+    if (dialog_manager) remove_global(NULL, NULL, dialog_manager_name);
+#endif
+    if (xdg_output_manager) remove_global(NULL, NULL, xdg_output_manager_name);
     if (seat) remove_global(NULL, NULL, seat_name);
     if (data_device_manager) remove_global(NULL, NULL, data_device_manager_name);
     if (text_manager) remove_global(NULL, NULL, text_manager_name);
@@ -1694,6 +1989,94 @@ static int pump_wayland(int64_t timeout)
     }
 }
 
+static void exported_handle_cb(void *data, struct zxdg_exported_v2 *exported, const char *handle)
+{
+    (void)exported;
+    struct wayland_window *win = data;
+    free(win->exported_handle);
+    win->exported_handle = handle ? strdup(handle) : NULL;
+}
+
+static const struct zxdg_exported_v2_listener exported_listener = {
+    .handle = exported_handle_cb
+};
+
+static int export_handle_wayland(struct ag_window *w, char *buf, size_t cap)
+{
+    if (!w || !buf || cap == 0 || !xdg_exporter) return AG_UNSUPPORTED;
+    struct wayland_window *win = state(w);
+    if (!win || !win->surface) return AG_UNSUPPORTED;
+    if (!win->exported) {
+        win->exported = zxdg_exporter_v2_export_toplevel(xdg_exporter, win->surface);
+        if (!win->exported) return AG_UNAVAILABLE;
+        zxdg_exported_v2_add_listener(win->exported, &exported_listener, win);
+        wl_display_roundtrip(display);
+    }
+    if (!win->exported_handle || !*win->exported_handle) return AG_UNSUPPORTED;
+    int n = snprintf(buf, cap, "wayland:%s", win->exported_handle);
+    return (n > 0 && (size_t)n < cap) ? 0 : AG_INVALID;
+}
+
+static int monitors_wayland(struct ag_monitor **out, int32_t *count_out)
+{
+    if (!display) return AG_UNAVAILABLE;
+    wl_display_roundtrip(display);
+    int32_t count = 0;
+    for (struct output *o = outputs; o; o = o->next) ++count;
+    if (count == 0) {
+        *out = NULL;
+        *count_out = 0;
+        return 0;
+    }
+    struct ag_monitor *list = calloc((size_t)count, sizeof *list);
+    if (!list) return AG_UNAVAILABLE;
+    int32_t idx = count - 1;
+    bool has_primary = false;
+    for (struct output *o = outputs; o; o = o->next, --idx) {
+        struct ag_monitor *m = &list[idx];
+        char fallback[128];
+        if (o->label && *o->label) {
+            m->name = strdup(o->label);
+        } else if (o->make && o->model) {
+            snprintf(fallback, sizeof fallback, "%s %s", o->make, o->model);
+            m->name = strdup(fallback);
+        } else if (o->model) {
+            m->name = strdup(o->model);
+        } else {
+            snprintf(fallback, sizeof fallback, "Wayland Output %u", o->name);
+            m->name = strdup(fallback);
+        }
+        bool rotated = (o->transform == WL_OUTPUT_TRANSFORM_90 ||
+                        o->transform == WL_OUTPUT_TRANSFORM_270 ||
+                        o->transform == WL_OUTPUT_TRANSFORM_FLIPPED_90 ||
+                        o->transform == WL_OUTPUT_TRANSFORM_FLIPPED_270);
+        int32_t phys_w = rotated ? o->mode_h : o->mode_w;
+        int32_t phys_h = rotated ? o->mode_w : o->mode_h;
+        float scale = o->scale > 0 ? (float)o->scale : 1.0f;
+        float lw = o->has_logical_size && o->logical_w > 0 ? (float)o->logical_w : (phys_w > 0 ? (float)phys_w / scale : 0.0f);
+        float lh = o->has_logical_size && o->logical_h > 0 ? (float)o->logical_h : (phys_h > 0 ? (float)phys_h / scale : 0.0f);
+        if (o->has_logical_size && o->logical_w > 0 && phys_w > 0) {
+            float computed = (float)phys_w / (float)o->logical_w;
+            if (computed >= 0.5f && computed <= 8.0f) scale = computed;
+        }
+        float lx = o->has_logical_pos ? (float)o->logical_x : (float)o->x;
+        float ly = o->has_logical_pos ? (float)o->logical_y : (float)o->y;
+        m->bx = m->wx = lx;
+        m->by = m->wy = ly;
+        m->bw = m->ww = lw;
+        m->bh = m->wh = lh;
+        m->scale = scale;
+        if (!has_primary && lx == 0.0f && ly == 0.0f) {
+            m->primary = true;
+            has_primary = true;
+        }
+    }
+    if (!has_primary && count > 0) list[0].primary = true;
+    *out = list;
+    *count_out = count;
+    return 0;
+}
+
 const struct ag_backend ag_wayland = {
     connect_wayland, open_wayland, close_wayland, title_wayland, size_wayland, position_wayland,
     fullscreen_wayland, minimize_wayland, show_wayland, pump_wayland, present_wayland,
@@ -1701,5 +2084,7 @@ const struct ag_backend ag_wayland = {
     .clipboard_read_text = clipboard_read_text_wayland,
     .clipboard_write_text = clipboard_write_text_wayland,
     .clipboard_read_png = clipboard_read_png_wayland,
-    .clipboard_write_png = clipboard_write_png_wayland
+    .clipboard_write_png = clipboard_write_png_wayland,
+    .monitors = monitors_wayland,
+    .export_handle = export_handle_wayland
 };

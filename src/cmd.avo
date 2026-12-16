@@ -14,6 +14,10 @@ pub enum Effect<M> {
     Focus(str)
     CopyText(str)
     Theme(style.ThemeMode)
+    CloseWindow(window.WindowId)
+    OpenFiles(str, dialog.OpenOptions)
+    SaveFile(str, dialog.SaveOptions)
+    ShowMessage(str, dialog.MessageOptions)
 }
 
 /// Creates a command with no side effect.
@@ -72,4 +76,21 @@ pub extern fn save_file<M>(options: dialog.SaveOptions, on_result: fn(Result<str
 pub extern fn show_message<M>(options: dialog.MessageOptions, on_result: fn(Result<dialog.MessageAnswer, error.GuiError>) -> M) -> Cmd<M>
 
 /// Requests that an open window close.
-pub extern fn close_window<M>(id: window.WindowId) -> Cmd<M>
+pub fn close_window<M>(id: window.WindowId) -> Cmd<M> {
+    return Cmd<M> { effects: [Effect.CloseWindow(id)] }
+}
+
+/// Schedules an OS open-file dialog tagged with a key; the result is returned via the view runtime.
+pub fn request_open_files<M>(key: str, options: dialog.OpenOptions = dialog.OpenOptions {}) -> Cmd<M> {
+    return Cmd<M> { effects: [Effect.OpenFiles(key, options)] }
+}
+
+/// Schedules an OS save-file dialog tagged with a key; the result is returned via the view runtime.
+pub fn request_save_file<M>(key: str, options: dialog.SaveOptions = dialog.SaveOptions {}) -> Cmd<M> {
+    return Cmd<M> { effects: [Effect.SaveFile(key, options)] }
+}
+
+/// Schedules an OS message dialog tagged with a key; the result is returned via the view runtime.
+pub fn request_show_message<M>(key: str, options: dialog.MessageOptions = dialog.MessageOptions {}) -> Cmd<M> {
+    return Cmd<M> { effects: [Effect.ShowMessage(key, options)] }
+}

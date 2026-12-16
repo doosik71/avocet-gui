@@ -30,6 +30,10 @@ pub struct Node<M> {
     table_columns: [TableColumn] = []
     table_rows: [TableRow<M>] = []
     table_sort: TableSort? = none
+    window_options: win.WindowOptions? = none
+    window_modal: bool = false
+    window_attention: ModalAttention = ModalAttention.Flash
+    window_dim_parent: bool = false
 }
 
 struct WidgetBox {
@@ -79,6 +83,7 @@ enum Flow {
     Animate(motion.Motion, AnimatedProperty)
     VirtualList(i64, i64, f32)
     VirtualTable(i64, i64, f32, f32)
+    Window
 }
 
 enum Action<M> {
@@ -1093,6 +1098,15 @@ pub fn canvas_view<M>(scene: gfx.Scene, props: Canvas = Canvas {}) -> Node<M> {
     return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.Canvas(scene), action: Action.Focus }
 }
 
+/// Visual attention effect played on a modal window when its blocked parent window is clicked.
+pub enum ModalAttention {
+    None
+    BorderPulse
+    Flash
+    Shake
+    Bounce
+}
+
 /// Auxiliary window options. Use a stable key to retain window identity across updates.
 pub struct Window<M> {
     pub key: str? = none
@@ -1105,10 +1119,15 @@ pub struct Window<M> {
     pub tooltip: str? = none
     pub label: str? = none
     pub on_close: M? = none
+    pub modal: bool = false
+    pub modal_attention: ModalAttention = ModalAttention.Flash
+    pub dim_parent: bool = false
 }
 
 /// Displays the child in a secondary native window and can report a close request.
-pub extern fn window<M>(child: Node<M>, options: win.WindowOptions, props: Window<M> = Window<M> {}) -> Node<M>
+pub fn window<M>(child: Node<M>, options: win.WindowOptions, props: Window<M> = Window<M> {}) -> Node<M> {
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.Empty, flow: Flow.Window, children: [child], dismiss: props.on_close, window_options: Some(options), window_modal: props.modal, window_attention: props.modal_attention, window_dim_parent: props.dim_parent }
+}
 
 /// Options for the bindings applied within a child subtree.
 pub struct Keymap {
@@ -1234,10 +1253,88 @@ struct HitLayout<M> {
     animations: [AnimatedTarget]
     toasts: [ToastTarget<M>]
     tree_defaults: [TreeToggle]
+    a11y_nodes: [A11yNode] = []
+    a11y_focused: i64? = none
+    windows: [SecondaryWindow<M>] = []
     overlay_active: bool = false
     overlay_target_start: i64 = 0
     modal_active: bool = false
     modal_target_start: i64 = 0
+}
+
+/// Semantic accessibility role exposed to screen readers (Win32 UIA and Linux AT-SPI2).
+pub enum A11yRole {
+    Window
+    Panel
+    Text
+    Image
+    Button
+    CheckBox
+    RadioButton
+    TextInput
+    ProgressBar
+    Separator
+    TabList
+    Tab
+    Tree
+    TreeItem
+    MenuBar
+    Menu
+    MenuItem
+    Dialog
+    Tooltip
+    Alert
+    List
+    ListItem
+    Table
+    Canvas
+    ScrollArea
+    Group
+}
+
+/// Semantic state flags reported for an accessibility node.
+pub struct A11yState {
+    pub enabled: bool = true
+    pub focusable: bool = false
+    pub focused: bool = false
+    pub selected: bool = false
+    pub checked: bool? = none
+    pub expanded: bool? = none
+    pub modal: bool = false
+    pub readonly: bool = false
+    pub multiline: bool = false
+}
+
+/// One node in the accessibility tree produced during frame composition.
+pub struct A11yNode {
+    pub id: i64
+    pub parent: i64
+    pub identity: str
+    pub key: str? = none
+    pub role: A11yRole
+    pub name: str
+    pub value: str = ""
+    pub bounds: geom.Rect
+    pub state: A11yState
+}
+
+/// Snapshot of a composed frame's accessibility tree and focused node ID.
+pub struct A11yTree {
+    pub nodes: [A11yNode]
+    pub focused_id: i64? = none
+}
+
+/// A secondary native window extracted from a declarative ui.window node.
+pub struct SecondaryWindow<M> {
+    pub identity: str
+    pub key: str? = none
+    pub options: win.WindowOptions
+    pub modal: bool = false
+    pub modal_attention: ModalAttention = ModalAttention.Flash
+    pub dim_parent: bool = false
+    pub on_close: M? = none
+    pub child: Node<M>
+    pub visible: bool = true
 }
 
 /// Stored ratio override for a split pane.
@@ -2045,6 +2142,10 @@ fn natural_size<M>(flow: Flow, children: [Measured<M>], available: geom.Size) ->
 fn measure<M>(node: Node<M>, available: geom.Size, theme: style.Theme, path: str, state: ViewState, history: mut Measurements) -> Result<Measured<M>, error.GuiError> {
     let mut children: [Measured<M>] = []
     let mut cell_rows: [[Measured<M>]] = []
+    match node.flow {
+        Flow.Window => return Ok(Measured<M> { node: node, target: identity(node.box.key, path), size: geom.Size {}, children: children })
+        _ => {}
+    }
     if not node.box.visible {
         return Ok(Measured<M> { node: node, target: "", size: geom.Size {}, children: children })
     }
@@ -2600,8 +2701,136 @@ fn is_overlay_flow(flow: Flow) -> bool {
     return match flow {
         Flow.Dialog(_) => true
         Flow.Toast(_, _) => true
+        Flow.Window => true
         _ => false
     }
+}
+
+fn non_empty_name(primary: str?, fallback_key: str?, default_name: str) -> str {
+    match primary {
+        Some(text) if text != "" => return text
+        _ => {}
+    }
+    match fallback_key {
+        Some(key) if key != "" => return key
+        _ => {}
+    }
+    return default_name
+}
+
+fn a11y_role_for<M>(node: Node<M>) -> A11yRole {
+    match node.visual {
+        Visual.Text(_, _) => return A11yRole.Text
+        Visual.Image(_, _) => return A11yRole.Image
+        Visual.Divider(_, _) => return A11yRole.Separator
+        Visual.Button(_, _) => return A11yRole.Button
+        Visual.Radio(_, _) => return A11yRole.RadioButton
+        Visual.Progress(_) => return A11yRole.ProgressBar
+        Visual.Badge(_, _) => return A11yRole.Text
+        Visual.Editor(_, _) => return A11yRole.TextInput
+        Visual.TabHeader(_, _) => return A11yRole.Tab
+        Visual.Canvas(_) => return A11yRole.Canvas
+        Visual.MenuBarSurface => return A11yRole.MenuBar
+        Visual.SelectableRow(_) => return A11yRole.ListItem
+        Visual.Card(_) => return A11yRole.Panel
+        Visual.Surface(_, _, _) => return A11yRole.Panel
+        Visual.Empty => {}
+    }
+    return match node.flow {
+        Flow.Scroll(_, _) => A11yRole.ScrollArea
+        Flow.Tree(_) => A11yRole.Tree
+        Flow.MenuBar => A11yRole.MenuBar
+        Flow.Dialog(_) => A11yRole.Dialog
+        Flow.Tooltip(_, _) => A11yRole.Tooltip
+        Flow.Toast(_, _) => A11yRole.Alert
+        Flow.VirtualList(_, _, _) => A11yRole.List
+        Flow.VirtualTable(_, _, _, _) => A11yRole.Table
+        Flow.Window => A11yRole.Window
+        _ => A11yRole.Group
+    }
+}
+
+fn default_role_name(role: A11yRole) -> str {
+    return match role {
+        A11yRole.Window => "Window"
+        A11yRole.Panel => "Panel"
+        A11yRole.Text => "Text"
+        A11yRole.Image => "Image"
+        A11yRole.Button => "Button"
+        A11yRole.CheckBox => "Checkbox"
+        A11yRole.RadioButton => "Radio button"
+        A11yRole.TextInput => "Text input"
+        A11yRole.ProgressBar => "Progress"
+        A11yRole.Separator => "Divider"
+        A11yRole.TabList => "Tab list"
+        A11yRole.Tab => "Tab"
+        A11yRole.Tree => "Tree"
+        A11yRole.TreeItem => "Tree item"
+        A11yRole.MenuBar => "Menu bar"
+        A11yRole.Menu => "Menu"
+        A11yRole.MenuItem => "Menu item"
+        A11yRole.Dialog => "Dialog"
+        A11yRole.Tooltip => "Tooltip"
+        A11yRole.Alert => "Alert"
+        A11yRole.List => "List"
+        A11yRole.ListItem => "List item"
+        A11yRole.Table => "Table"
+        A11yRole.Canvas => "Canvas"
+        A11yRole.ScrollArea => "Scroll area"
+        A11yRole.Group => "Group"
+    }
+}
+
+fn push_a11y_node<M>(hits: mut HitLayout<M>, parent: i64, identity_str: str, key: str?, role: A11yRole, name: str, value: str, bounds: geom.Rect, state: A11yState) -> i64 {
+    let id = i64(hits.a11y_nodes.len) + 1
+    let resolved_name = if name != "" {
+        name
+    } else {
+        default_role_name(role)
+    }
+    if state.focused {
+        hits.a11y_focused = Some(id)
+    }
+    hits.a11y_nodes.push(A11yNode { id: id, parent: parent, identity: identity_str, key: key, role: role, name: resolved_name, value: value, bounds: bounds, state: state })
+    return id
+}
+
+fn push_widget_a11y<M>(hits: mut HitLayout<M>, parent: i64, node: Node<M>, target: str, bounds: geom.Rect, active: bool, focused: bool) -> i64 {
+    let role = a11y_role_for<M>(node)
+    let mut name = non_empty_name(label_for(node.box, node.visual), node.box.key, default_role_name(role))
+    let mut value = ""
+    let mut selected = false
+    let mut checked: bool? = none
+    let mut readonly = false
+    let mut multiline = false
+    match node.visual {
+        Visual.Editor(ed_state, _) => {
+            value = editor.value(ed_state)
+            multiline = ed_state.multiline
+            if node.box.label == none and node.editor_placeholder != "" {
+                name = node.editor_placeholder
+            }
+        }
+        Visual.Radio(_, is_sel) => {
+            selected = is_sel
+            checked = Some(is_sel)
+        }
+        Visual.TabHeader(_, is_sel) => {
+            selected = is_sel
+        }
+        Visual.SelectableRow(is_sel) => {
+            selected = is_sel
+        }
+        Visual.Progress(v) => {
+            let pct = i64(v * 100.0 + 0.5)
+            value = "{pct}%"
+            readonly = true
+        }
+        _ => {}
+    }
+    let focusable = active and actionable<M>(node.action)
+    let st = A11yState { enabled: active, focusable: focusable, focused: focused, selected: selected, checked: checked, expanded: none, modal: false, readonly: readonly, multiline: multiline }
+    return push_a11y_node<M>(hits, parent, target, node.box.key, role, name, value, bounds, st)
 }
 
 fn next_sort_for(current: TableSort?, column: i64) -> TableSort {
@@ -2616,17 +2845,29 @@ fn next_sort_for(current: TableSort?, column: i64) -> TableSort {
     }
 }
 
-fn visit<M>(item: Measured<M>, allocation: geom.Rect, clip: geom.Rect, is_root: bool, enabled: bool, scene: mut gfx.Scene, hits: mut HitLayout<M>, overlays: mut [PendingOverlay<M>], options: FrameOptions) -> Result<(), error.GuiError> {
+fn visit<M>(item: Measured<M>, allocation: geom.Rect, clip: geom.Rect, is_root: bool, enabled: bool, parent_a11y: i64, scene: mut gfx.Scene, hits: mut HitLayout<M>, overlays: mut [PendingOverlay<M>], options: FrameOptions) -> Result<(), error.GuiError> {
     let node = item.node
-    if not node.box.visible {
-        return Ok(())
-    }
-    let active = enabled and node.box.enabled
     let target = if node.box.key != none {
         identity(node.box.key, "")
     } else {
         item.target
     }
+    match node.flow {
+        Flow.Window => {
+            match node.window_options {
+                Some(opts) if node.children.len > 0 => {
+                    hits.windows.push(SecondaryWindow<M> { identity: target, key: node.box.key, options: opts, modal: node.window_modal, modal_attention: node.window_attention, dim_parent: node.window_dim_parent, on_close: node.dismiss, child: node.children[0], visible: node.box.visible })
+                }
+                _ => {}
+            }
+            return Ok(())
+        }
+        _ => {}
+    }
+    if not node.box.visible {
+        return Ok(())
+    }
+    let active = enabled and node.box.enabled
     match node.flow {
         Flow.Dialog(open) => {
             if open and item.children.len > 0 {
@@ -2658,6 +2899,7 @@ fn visit<M>(item: Measured<M>, allocation: geom.Rect, clip: geom.Rect, is_root: 
         }
     }
     let focused = active and (options.focus ?? "") == target
+    let a11y_id = push_widget_a11y<M>(hits, parent_a11y, node, target, bounds, active, focused)
     paint_visual(scene, node.visual, bounds, area, options.theme, active, focused)
     match node.visual {
         Visual.Editor(state, look) => {
@@ -2704,7 +2946,7 @@ fn visit<M>(item: Measured<M>, allocation: geom.Rect, clip: geom.Rect, is_root: 
             let offset = stored_offset(options.state.offsets, target, limit)
             hits.scrolls.push(ScrollTarget { identity: target, key: node.box.key, bounds: visible, axis: axis, offset: offset, viewport: viewport, limit: limit })
             gfx.push_clip(scene, visible)
-            visit<M>(child, along(area, axis, 0.0 - offset, 0.0, length, depth), visible, false, active, scene, hits, overlays, options)?
+            visit<M>(child, along(area, axis, 0.0 - offset, 0.0, length, depth), visible, false, active, a11y_id, scene, hits, overlays, options)?
             if show_bar and limit > 0.0 {
                 paint_and_register_scrollbar<M>(scene, hits, target, node.box.key, axis, area, visible, offset, viewport, length, options.theme, active)
             }
@@ -2730,7 +2972,7 @@ fn visit<M>(item: Measured<M>, allocation: geom.Rect, clip: geom.Rect, is_root: 
             match geom.intersection(first_rect, clip) {
                 Some(first_clip) => {
                     gfx.push_clip(scene, first_clip)
-                    visit<M>(item.children[0], first_rect, first_clip, false, active, scene, hits, overlays, options)?
+                    visit<M>(item.children[0], first_rect, first_clip, false, active, a11y_id, scene, hits, overlays, options)?
                     gfx.pop_clip(scene)
                 }
                 none => {}
@@ -2742,7 +2984,7 @@ fn visit<M>(item: Measured<M>, allocation: geom.Rect, clip: geom.Rect, is_root: 
             match geom.intersection(second_rect, clip) {
                 Some(second_clip) => {
                     gfx.push_clip(scene, second_clip)
-                    visit<M>(item.children[1], second_rect, second_clip, false, active, scene, hits, overlays, options)?
+                    visit<M>(item.children[1], second_rect, second_clip, false, active, a11y_id, scene, hits, overlays, options)?
                     gfx.pop_clip(scene)
                 }
                 none => {}
@@ -2806,6 +3048,12 @@ fn visit<M>(item: Measured<M>, allocation: geom.Rect, clip: geom.Rect, is_root: 
                         match geom.intersection(label_rect, row_clip) {
                             Some(l_hit) => {
                                 hits.targets.push(Target<M> { identity: row.identity, key: row.key, bounds: row_rect, info: HitInfo { bounds: l_hit, label: Some(row.label), enabled: active }, action: row_action })
+                                let row_expanded: bool? = if row.has_children {
+                                    Some(row.expanded)
+                                } else {
+                                    none
+                                }
+                                push_a11y_node<M>(hits, a11y_id, row.identity, row.key, A11yRole.TreeItem, row.label, "", row_rect, A11yState { enabled: active, focusable: active, focused: row_focused, expanded: row_expanded })
                             }
                             none => {}
                         }
@@ -2843,6 +3091,7 @@ fn visit<M>(item: Measured<M>, allocation: geom.Rect, clip: geom.Rect, is_root: 
                         match geom.intersection(btn_rect, clip) {
                             Some(btn_hit) => {
                                 hits.targets.push(Target<M> { identity: "{target}:menu:{index}", key: Some("menu:{label}"), bounds: btn_rect, info: HitInfo { bounds: btn_hit, label: Some(label), enabled: active }, action: Action.OpenMenu(target, index) })
+                                push_a11y_node<M>(hits, a11y_id, "{target}:menu:{index}", Some("menu:{label}"), A11yRole.MenuItem, label, "", btn_rect, A11yState { enabled: active, focusable: active, expanded: Some(is_open) })
                             }
                             none => {}
                         }
@@ -2864,6 +3113,7 @@ fn visit<M>(item: Measured<M>, allocation: geom.Rect, clip: geom.Rect, is_root: 
                         match geom.intersection(btn_rect, clip) {
                             Some(btn_hit) => {
                                 hits.targets.push(Target<M> { identity: "{target}:action:{index}", key: Some("menu:{label}"), bounds: btn_rect, info: HitInfo { bounds: btn_hit, label: Some(label), enabled: ok }, action: Action.MenuAction(message) })
+                                push_a11y_node<M>(hits, a11y_id, "{target}:action:{index}", Some("menu:{label}"), A11yRole.MenuItem, label, "", btn_rect, A11yState { enabled: ok, focusable: ok })
                             }
                             none => {}
                         }
@@ -2883,7 +3133,7 @@ fn visit<M>(item: Measured<M>, allocation: geom.Rect, clip: geom.Rect, is_root: 
                 hits.context_menus.push(ContextMenuRegion { identity: target, bounds: hit })
             }
             if item.children.len > 0 {
-                visit<M>(item.children[0], aligned<M>(item.children[0], area, layout.Align.Stretch, layout.Align.Stretch), clip, false, active, scene, hits, overlays, options)?
+                visit<M>(item.children[0], aligned<M>(item.children[0], area, layout.Align.Stretch, layout.Align.Stretch), clip, false, active, a11y_id, scene, hits, overlays, options)?
             }
             match options.state.context_menu {
                 Some(popup) if popup.owner == target => {
@@ -2896,7 +3146,7 @@ fn visit<M>(item: Measured<M>, allocation: geom.Rect, clip: geom.Rect, is_root: 
         Flow.Popover(open, placement) => {
             if item.children.len > 0 {
                 let anchor_rect = aligned<M>(item.children[0], area, layout.Align.Stretch, layout.Align.Stretch)
-                visit<M>(item.children[0], anchor_rect, clip, false, active, scene, hits, overlays, options)?
+                visit<M>(item.children[0], anchor_rect, clip, false, active, a11y_id, scene, hits, overlays, options)?
                 if open and item.children.len > 1 {
                     overlays.push(PendingOverlay<M> { priority: 1, enabled: active, kind: OverlayKind.Popover { content: item.children[1], anchor: anchor_rect, placement: placement, on_dismiss: node.dismiss } })
                 }
@@ -2910,7 +3160,7 @@ fn visit<M>(item: Measured<M>, allocation: geom.Rect, clip: geom.Rect, is_root: 
             let first = hits.targets.len
             if item.children.len > 0 {
                 let child_rect = aligned<M>(item.children[0], area, layout.Align.Stretch, layout.Align.Stretch)
-                visit<M>(item.children[0], child_rect, clip, false, active, scene, hits, overlays, options)?
+                visit<M>(item.children[0], child_rect, clip, false, active, a11y_id, scene, hits, overlays, options)?
                 let mut child_focused = focused
                 let focus_id = options.focus ?? ""
                 if focus_id != "" and not child_focused {
@@ -2972,7 +3222,7 @@ fn visit<M>(item: Measured<M>, allocation: geom.Rect, clip: geom.Rect, is_root: 
             if use_layer {
                 gfx.push_layer(scene, draw_opacity)
             }
-            visit<M>(draw_child, draw_bounds, clip, false, active, scene, hits, overlays, options)?
+            visit<M>(draw_child, draw_bounds, clip, false, active, a11y_id, scene, hits, overlays, options)?
             if use_layer {
                 gfx.pop_layer(scene)
             }
@@ -2997,7 +3247,7 @@ fn visit<M>(item: Measured<M>, allocation: geom.Rect, clip: geom.Rect, is_root: 
                 let row_y = area.y + f32(start_index + idx) * row_height - offset
                 let row_rect = geom.Rect { x: area.x, y: row_y, w: content_w, h: row_height }
                 if row_rect.y < visible.y + visible.h and row_rect.y + row_rect.h > visible.y {
-                    visit<M>(child, row_rect, visible, false, active, scene, hits, overlays, options)?
+                    visit<M>(child, row_rect, visible, false, active, a11y_id, scene, hits, overlays, options)?
                 }
                 idx += 1
             }
@@ -3050,6 +3300,7 @@ fn visit<M>(item: Measured<M>, allocation: geom.Rect, clip: geom.Rect, is_root: 
                             match geom.intersection(sort_rect, header_clip) {
                                 Some(h_hit) => {
                                     hits.targets.push(Target<M> { identity: "{target}:col:{c}", key: header_key, bounds: sort_rect, info: HitInfo { bounds: h_hit, label: Some(col.title), enabled: active }, action: Action.SortTable(target, node.box.key ?? target, next_sort_for(node.table_sort, c)) })
+                                    push_a11y_node<M>(hits, a11y_id, "{target}:col:{c}", header_key, A11yRole.Button, col.title, "", sort_rect, A11yState { enabled: active, focusable: active })
                                 }
                                 none => {}
                             }
@@ -3117,7 +3368,7 @@ fn visit<M>(item: Measured<M>, allocation: geom.Rect, clip: geom.Rect, is_root: 
                                 match geom.intersection(cell_rect, body_clip) {
                                     Some(cell_clip) => {
                                         gfx.push_clip(scene, cell_clip)
-                                        visit<M>(cells[c], cell_rect, cell_clip, false, active, scene, hits, overlays, options)?
+                                        visit<M>(cells[c], cell_rect, cell_clip, false, active, a11y_id, scene, hits, overlays, options)?
                                         gfx.pop_clip(scene)
                                     }
                                     none => {}
@@ -3159,7 +3410,7 @@ fn visit<M>(item: Measured<M>, allocation: geom.Rect, clip: geom.Rect, is_root: 
         if index < i64(rectangles.len) {
             let rect = rectangles[index]
             if is_overlay_flow(child.node.flow) or rect.x < clip.x + clip.w and rect.x + rect.w > clip.x and rect.y < clip.y + clip.h and rect.y + rect.h > clip.y {
-                visit<M>(child, rect, clip, false, active, scene, hits, overlays, options)?
+                visit<M>(child, rect, clip, false, active, a11y_id, scene, hits, overlays, options)?
             }
         }
         index += 1
@@ -3203,6 +3454,7 @@ fn render_menu_overlay<M>(items: [MenuItem<M>], anchor: geom.Point, enabled: boo
     paint_rect(scene, panel, radius, options.theme.palette.border)
     paint_rect(scene, geom.inset(panel, geom.uniform_insets(1.0)), maximum(0.0, radius - 1.0), options.theme.palette.surface)
     hits.dismisses.push(DismissRegion<M> { bounds: panel, on_dismiss: none, modal: false, closes_menus: closes_menus })
+    let menu_a11y = push_a11y_node<M>(hits, 0, "menu_overlay", none, A11yRole.Menu, "Menu", "", panel, A11yState { enabled: enabled })
     let mut y = panel.y + 4.0
     let mut idx: i64 = 0
     for entry in items {
@@ -3217,6 +3469,7 @@ fn render_menu_overlay<M>(items: [MenuItem<M>], anchor: geom.Point, enabled: boo
                 }
                 paint_label(scene, label, geom.Rect { x: row_rect.x + 10.0, y: row_rect.y + maximum(0.0, (row_rect.h - body * 1.2) / 2.0), w: maximum(0.0, row_rect.w - 16.0), h: row_rect.h }, options.theme, body, ink)
                 hits.targets.push(Target<M> { identity: "menu_item:{idx}:{label}", key: Some("menu:{label}"), bounds: row_rect, info: HitInfo { bounds: row_rect, label: Some(label), enabled: ok }, action: Action.MenuAction(message) })
+                push_a11y_node<M>(hits, menu_a11y, "menu_item:{idx}:{label}", Some("menu:{label}"), A11yRole.MenuItem, label, "", row_rect, A11yState { enabled: ok, focusable: ok })
                 y += item_h
             }
             MenuItem.Submenu { label: label, items: _ } => {
@@ -3261,7 +3514,8 @@ fn render_overlays<M>(overlays: [PendingOverlay<M>], scene: mut gfx.Scene, hits:
                         paint_rect(scene, box_rect, radius, options.theme.palette.border)
                         paint_rect(scene, geom.inset(box_rect, geom.uniform_insets(1.0)), maximum(0.0, radius - 1.0), options.theme.palette.surface)
                         let inner = geom.inset(box_rect, geom.uniform_insets(10.0))
-                        visit<M>(content, inner, options.viewport, false, overlay.enabled, scene, hits, nested, options)?
+                        let pop_a11y = push_a11y_node<M>(hits, 0, "popover", none, A11yRole.Panel, "Popover", "", box_rect, A11yState { enabled: overlay.enabled })
+                        visit<M>(content, inner, options.viewport, false, overlay.enabled, pop_a11y, scene, hits, nested, options)?
                         hits.dismisses.push(DismissRegion<M> { bounds: box_rect, on_dismiss: on_dismiss, modal: false, closes_menus: false })
                     }
                     OverlayKind.Tooltip { content: content, key: key, anchor: anchor, placement: placement } => {
@@ -3272,6 +3526,11 @@ fn render_overlays<M>(overlays: [PendingOverlay<M>], scene: mut gfx.Scene, hits:
                         let radius = options.theme.corner_radius
                         paint_rect(scene, tip_rect, radius, options.theme.palette.text)
                         paint_label(scene, content, geom.Rect { x: tip_rect.x + 10.0, y: tip_rect.y + maximum(0.0, (tip_rect.h - font_size * 1.2) / 2.0), w: maximum(0.0, tip_rect.w - 16.0), h: tip_rect.h }, options.theme, font_size, options.theme.palette.background)
+                        let tip_key: str? = match key {
+                            Some(k) => Some("{k}:tip")
+                            none => none
+                        }
+                        push_a11y_node<M>(hits, 0, "tooltip:{key ?? content}", tip_key, A11yRole.Tooltip, content, "", tip_rect, A11yState { enabled: true })
                         match key {
                             Some(k) => {
                                 hits.targets.push(Target<M> { identity: "tooltip:{k}", key: Some("{k}:tip"), bounds: tip_rect, info: HitInfo { bounds: tip_rect, label: Some(content), enabled: true }, action: Action.None })
@@ -3300,9 +3559,11 @@ fn render_overlays<M>(overlays: [PendingOverlay<M>], scene: mut gfx.Scene, hits:
                             }
                             none => {}
                         }
+                        let dialog_name = non_empty_name(none, key, "Dialog")
+                        let dialog_a11y = push_a11y_node<M>(hits, 0, "dialog:{key ?? dialog_name}", key, A11yRole.Dialog, dialog_name, "", modal_rect, A11yState { enabled: overlay.enabled, modal: true })
                         let start_idx = hits.targets.len
                         let inner = geom.inset(modal_rect, geom.uniform_insets(16.0))
-                        visit<M>(content, inner, modal_rect, false, overlay.enabled, scene, hits, nested, options)?
+                        visit<M>(content, inner, modal_rect, false, overlay.enabled, dialog_a11y, scene, hits, nested, options)?
                         hits.scopes.push(FocusBoundary { start: start_idx, end: hits.targets.len, trap: true, initial_focus: none })
                         hits.dismisses.push(DismissRegion<M> { bounds: modal_rect, on_dismiss: on_dismiss, modal: true, closes_menus: false })
                     }
@@ -3320,6 +3581,7 @@ fn render_overlays<M>(overlays: [PendingOverlay<M>], scene: mut gfx.Scene, hits:
                         let radius = options.theme.corner_radius
                         paint_rect(scene, toast_rect, radius, options.theme.palette.text)
                         paint_label(scene, content, geom.Rect { x: toast_rect.x + 14.0, y: toast_rect.y + maximum(0.0, (toast_rect.h - body * 1.2) / 2.0), w: maximum(0.0, toast_rect.w - 44.0), h: toast_rect.h }, options.theme, body, options.theme.palette.background)
+                        let toast_a11y = push_a11y_node<M>(hits, 0, id, key, A11yRole.Alert, content, "", toast_rect, A11yState { enabled: overlay.enabled })
                         match key {
                             Some(k) => {
                                 hits.targets.push(Target<M> { identity: id, key: Some(k), bounds: toast_rect, info: HitInfo { bounds: toast_rect, label: Some(content), enabled: overlay.enabled }, action: Action.None })
@@ -3335,6 +3597,7 @@ fn render_overlays<M>(overlays: [PendingOverlay<M>], scene: mut gfx.Scene, hits:
                                     none => "toast:dismiss"
                                 }
                                 hits.targets.push(Target<M> { identity: "{id}:dismiss", key: Some(close_key), bounds: close_rect, info: HitInfo { bounds: close_rect, label: Some("Dismiss"), enabled: overlay.enabled }, action: Action.Press(msg) })
+                                push_a11y_node<M>(hits, toast_a11y, "{id}:dismiss", Some(close_key), A11yRole.Button, "Dismiss", "", close_rect, A11yState { enabled: overlay.enabled, focusable: overlay.enabled })
                             }
                             none => {}
                         }
@@ -3375,7 +3638,7 @@ pub fn compose_with_state<M>(node: Node<M>, size: geom.Size, theme: style.Theme,
     paint_rect(scene, bounds, 0.0, theme.palette.background)
     let area = aligned<M>(measured, bounds, layout.Align.Stretch, layout.Align.Stretch)
     let options = FrameOptions { theme: theme, focus: focus, viewport: bounds, state: state }
-    visit<M>(measured, area, bounds, true, true, scene, hits, overlays, options)?
+    visit<M>(measured, area, bounds, true, true, 0, scene, hits, overlays, options)?
     if overlays.len > 0 {
         render_overlays<M>(overlays, scene, hits, options)?
     }
@@ -3835,6 +4098,62 @@ pub fn click_at<M>(frame: Frame<M>, position: geom.Point) -> Interaction<M>? {
 pub fn click_key<M>(frame: Frame<M>, key: str) -> Interaction<M>? {
     let target = keyed_target<M>(frame, key) ?? return none
     return activate<M>(target)
+}
+
+/// Activates a specific visible widget by its internal identity (used by screen-reader Invoke/DoAction).
+pub fn click_identity<M>(frame: Frame<M>, target_id: str) -> Interaction<M>? {
+    let mut index = i64(frame.layout.targets.len) - 1
+    while index >= 0 {
+        let target = frame.layout.targets[index]
+        if target.identity == target_id {
+            return activate<M>(target)
+        }
+        index -= 1
+    }
+    return none
+}
+
+/// Resolves an internal identity to a focusable widget (used by screen-reader SetFocus/GrabFocus).
+pub fn focus_identity<M>(frame: Frame<M>, target_id: str) -> str? {
+    for target in frame.layout.targets {
+        if target.identity == target_id and target.info.enabled and actionable<M>(target.action) {
+            return Some(target.identity)
+        }
+    }
+    return none
+}
+
+/// Returns the complete accessibility tree and focused node ID for the composed frame.
+pub fn a11y_tree<M>(frame: Frame<M>) -> A11yTree {
+    return A11yTree { nodes: frame.layout.a11y_nodes, focused_id: frame.layout.a11y_focused }
+}
+
+/// Finds an accessibility node matching a widget key.
+pub fn a11y_find_by_key<M>(frame: Frame<M>, key: str) -> A11yNode? {
+    let mut index = i64(frame.layout.a11y_nodes.len) - 1
+    while index >= 0 {
+        let node = frame.layout.a11y_nodes[index]
+        if (node.key ?? "") == key and node.key != none {
+            return Some(node)
+        }
+        index -= 1
+    }
+    return none
+}
+
+/// Finds an accessibility node by its 1-based node ID.
+pub fn a11y_find_by_id<M>(frame: Frame<M>, id: i64) -> A11yNode? {
+    for node in frame.layout.a11y_nodes {
+        if node.id == id {
+            return Some(node)
+        }
+    }
+    return none
+}
+
+/// Returns secondary native windows declared via ui.window in this frame.
+pub fn secondary_windows<M>(frame: Frame<M>) -> [SecondaryWindow<M>] {
+    return frame.layout.windows
 }
 
 /// Activates the focused widget when Enter or Space is pressed.

@@ -105,6 +105,21 @@ pub fn scrollbar_view<M>(runtime: gui.Runtime<M>, key: str) -> ui.ScrollbarTarge
     return ui.scrollbar_info<M>(runtime.frame, key)
 }
 
+/// Returns the composed accessibility tree for a mounted declarative view.
+pub fn a11y_tree_view<M>(runtime: gui.Runtime<M>) -> ui.A11yTree {
+    return ui.a11y_tree<M>(runtime.frame)
+}
+
+/// Finds an accessibility node by widget key in a mounted declarative view.
+pub fn a11y_find_view<M>(runtime: gui.Runtime<M>, key: str) -> ui.A11yNode? {
+    return ui.a11y_find_by_key<M>(runtime.frame, key)
+}
+
+/// Constructs a synthetic WindowId for headless multi-window and accessibility tests.
+pub fn virtual_window_id(id: i64) -> window.WindowId {
+    return window.WindowId { value: id }
+}
+
 /// Renders the mounted view with the same CPU draw commands used for a window.
 pub fn render_view<M>(runtime: gui.Runtime<M>) -> Result<image.Image, error.GuiError> {
     return gfx.render_image(runtime.frame.scene, i64(runtime.size.w + 0.5), i64(runtime.size.h + 0.5))
