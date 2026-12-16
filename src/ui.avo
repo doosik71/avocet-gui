@@ -1,4 +1,5 @@
 use color
+use error
 use event
 use geom
 use gfx
@@ -6,12 +7,55 @@ use image as img
 use layout
 use anim as motion
 use std.time
+use style
 use text as text_model
 use window as win
 
 /// An opaque declarative widget value associated with the application's message type.
 pub struct Node<M> {
-    message: M?
+    box: WidgetBox
+    visual: Visual
+    flow: Flow = Flow.Leaf
+    children: [Node<M>] = []
+    action: Action<M> = Action.None
+}
+
+struct WidgetBox {
+    key: str?
+    label: str?
+    width: layout.Length
+    height: layout.Length
+    padding: geom.Insets
+    margin: geom.Insets
+    enabled: bool
+    visible: bool
+}
+
+enum Visual {
+    Empty
+    Text([text_model.Span], bool)
+    Image(img.Image, bool)
+    Divider(layout.Axis, f32)
+    Button(str, Variant)
+    Radio(str, bool)
+    Progress(f32)
+    Badge(str, Variant)
+    Surface(color.Color?, color.Color?, f32)
+    Card(bool)
+}
+
+enum Flow {
+    Leaf
+    Linear(layout.Axis, f32, layout.Align, layout.Justify)
+    Overlay(layout.Align, layout.Align)
+    Grid([layout.Track], [layout.Track], f32, f32)
+    Wrap(layout.Axis, f32, f32, layout.Align)
+    Scroll(layout.Axis, bool)
+}
+
+enum Action<M> {
+    None
+    Press(M)
 }
 
 /// Visual emphasis for interactive widgets and indicators.
@@ -129,7 +173,9 @@ pub struct Text {
 }
 
 /// Displays plain text.
-pub extern fn text<M>(content: str, props: Text = Text {}) -> Node<M>
+pub fn text<M>(content: str, props: Text = Text {}) -> Node<M> {
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.Text([text_model.Span { content: content, style: text_model.TextStyle { size: props.size, color: props.color } }], props.wrap) }
+}
 
 /// Rich text layout options.
 pub struct RichText {
@@ -146,7 +192,9 @@ pub struct RichText {
 }
 
 /// Displays rich text with per-span styling.
-pub extern fn rich_text<M>(spans: [text_model.Span], props: RichText = RichText {}) -> Node<M>
+pub fn rich_text<M>(spans: [text_model.Span], props: RichText = RichText {}) -> Node<M> {
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.Text(spans, props.wrap) }
+}
 
 /// Icon size and tint. Size is measured in logical pixels.
 pub struct Icon {
@@ -164,7 +212,9 @@ pub struct Icon {
 }
 
 /// Displays a named theme icon.
-pub extern fn icon<M>(name: str, props: Icon = Icon {}) -> Node<M>
+pub fn icon<M>(name: str, props: Icon = Icon {}) -> Node<M> {
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.Text([text_model.Span { content: icon_glyph(name), style: text_model.TextStyle { size: props.size, color: props.color } }], false) }
+}
 
 /// Image layout options. Preserve the source aspect ratio when enabled.
 pub struct Image {
@@ -181,7 +231,9 @@ pub struct Image {
 }
 
 /// Displays an image.
-pub extern fn image<M>(source: img.Image, props: Image = Image {}) -> Node<M>
+pub fn image<M>(source: img.Image, props: Image = Image {}) -> Node<M> {
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.Image(source, props.preserve_aspect) }
+}
 
 /// Divider direction and thickness in logical pixels.
 pub struct Divider {
@@ -199,7 +251,9 @@ pub struct Divider {
 }
 
 /// Separates adjacent content.
-pub extern fn divider<M>(props: Divider = Divider {}) -> Node<M>
+pub fn divider<M>(props: Divider = Divider {}) -> Node<M> {
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.Divider(props.axis, props.thickness) }
+}
 
 /// Empty layout space sized by the common width and height fields.
 pub struct Spacer {
@@ -215,7 +269,9 @@ pub struct Spacer {
 }
 
 /// Inserts flexible or fixed empty space.
-pub extern fn spacer<M>(props: Spacer = Spacer {}) -> Node<M>
+pub fn spacer<M>(props: Spacer = Spacer {}) -> Node<M> {
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.Empty }
+}
 
 /// Text button options.
 pub struct Button {
@@ -232,7 +288,9 @@ pub struct Button {
 }
 
 /// Sends a message when pressed.
-pub extern fn button<M>(label: str, on_press: M, props: Button = Button {}) -> Node<M>
+pub fn button<M>(label: str, on_press: M, props: Button = Button {}) -> Node<M> {
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.Button(label, props.variant), action: Action.Press(on_press) }
+}
 
 /// Icon button options. Use label to name an icon-only control.
 pub struct IconButton {
@@ -249,7 +307,9 @@ pub struct IconButton {
 }
 
 /// Displays an icon and sends a message when pressed.
-pub extern fn icon_button<M>(icon: str, on_press: M, props: IconButton = IconButton {}) -> Node<M>
+pub fn icon_button<M>(icon: str, on_press: M, props: IconButton = IconButton {}) -> Node<M> {
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.Button(icon_glyph(icon), props.variant), action: Action.Press(on_press) }
+}
 
 /// Checkbox options.
 pub struct Checkbox {
@@ -297,7 +357,9 @@ pub struct Radio {
 }
 
 /// Sends a message when a radio button is selected.
-pub extern fn radio<M>(label: str, selected: bool, on_select: M, props: Radio = Radio {}) -> Node<M>
+pub fn radio<M>(label: str, selected: bool, on_select: M, props: Radio = Radio {}) -> Node<M> {
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.Radio(label, selected), action: Action.Press(on_select) }
+}
 
 /// Slider bounds and optional increment. A missing step permits continuous values.
 pub struct Slider {
@@ -421,7 +483,9 @@ pub struct Progress {
 }
 
 /// Displays determinate progress clamped to the range 0..1.
-pub extern fn progress<M>(fraction: f32, props: Progress = Progress {}) -> Node<M>
+pub fn progress<M>(fraction: f32, props: Progress = Progress {}) -> Node<M> {
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.Progress(normalized(fraction, 0.0, 1.0)) }
+}
 
 /// Indeterminate indicator options. Size is measured in logical pixels.
 pub struct Spinner {
@@ -455,7 +519,9 @@ pub struct Badge {
 }
 
 /// Displays a compact status label.
-pub extern fn badge<M>(content: str, props: Badge = Badge {}) -> Node<M>
+pub fn badge<M>(content: str, props: Badge = Badge {}) -> Node<M> {
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.Badge(content, props.variant) }
+}
 
 /// Horizontal container options. Gap is measured in logical pixels.
 pub struct Row {
@@ -474,7 +540,9 @@ pub struct Row {
 }
 
 /// Arranges children horizontally.
-pub extern fn row<M>(children: [Node<M>], props: Row = Row {}) -> Node<M>
+pub fn row<M>(children: [Node<M>], props: Row = Row {}) -> Node<M> {
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.Empty, flow: Flow.Linear(layout.Axis.Horizontal, props.gap, props.align, props.justify), children: children }
+}
 
 /// Vertical container options. Gap is measured in logical pixels.
 pub struct Column {
@@ -493,7 +561,9 @@ pub struct Column {
 }
 
 /// Arranges children vertically.
-pub extern fn column<M>(children: [Node<M>], props: Column = Column {}) -> Node<M>
+pub fn column<M>(children: [Node<M>], props: Column = Column {}) -> Node<M> {
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.Empty, flow: Flow.Linear(layout.Axis.Vertical, props.gap, props.align, props.justify), children: children }
+}
 
 /// Overlay alignment on both axes.
 pub struct Stack {
@@ -511,7 +581,9 @@ pub struct Stack {
 }
 
 /// Overlays children in list order from back to front.
-pub extern fn stack<M>(children: [Node<M>], props: Stack = Stack {}) -> Node<M>
+pub fn stack<M>(children: [Node<M>], props: Stack = Stack {}) -> Node<M> {
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.Empty, flow: Flow.Overlay(props.horizontal, props.vertical), children: children }
+}
 
 /// Grid spacing in logical pixels. Missing rows are sized by content.
 pub struct Grid {
@@ -530,7 +602,9 @@ pub struct Grid {
 }
 
 /// Places children in row-major order across the supplied columns.
-pub extern fn grid<M>(children: [Node<M>], columns: [layout.Track], props: Grid = Grid {}) -> Node<M>
+pub fn grid<M>(children: [Node<M>], columns: [layout.Track], props: Grid = Grid {}) -> Node<M> {
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.Empty, flow: Flow.Grid(columns, props.rows ?? [], props.column_gap, props.row_gap), children: children }
+}
 
 /// Wrapping container options. Spacing is measured in logical pixels.
 pub struct Wrap {
@@ -550,7 +624,9 @@ pub struct Wrap {
 }
 
 /// Places children in lines that wrap at the available extent.
-pub extern fn wrap<M>(children: [Node<M>], props: Wrap = Wrap {}) -> Node<M>
+pub fn wrap<M>(children: [Node<M>], props: Wrap = Wrap {}) -> Node<M> {
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.Empty, flow: Flow.Wrap(props.axis, props.gap, props.line_gap, props.align), children: children }
+}
 
 /// Scrollable viewport options. Use a stable key to retain the offset across updates.
 pub struct Scroll {
@@ -568,7 +644,9 @@ pub struct Scroll {
 }
 
 /// Clips a child to a viewport and scrolls it on the chosen axis.
-pub extern fn scroll<M>(child: Node<M>, props: Scroll = Scroll {}) -> Node<M>
+pub fn scroll<M>(child: Node<M>, props: Scroll = Scroll {}) -> Node<M> {
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.Empty, flow: Flow.Scroll(props.axis, props.show_scrollbar), children: [child] }
+}
 
 /// Container decoration options. Corner radius is measured in logical pixels.
 pub struct Container {
@@ -587,7 +665,9 @@ pub struct Container {
 }
 
 /// Adds layout and decoration around one child.
-pub extern fn container<M>(child: Node<M>, props: Container = Container {}) -> Node<M>
+pub fn container<M>(child: Node<M>, props: Container = Container {}) -> Node<M> {
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.Surface(props.background, props.border, props.corner_radius), flow: Flow.Overlay(layout.Align.Stretch, layout.Align.Stretch), children: [child] }
+}
 
 /// Themed card options.
 pub struct Card {
@@ -604,7 +684,9 @@ pub struct Card {
 }
 
 /// Displays one child on a themed surface.
-pub extern fn card<M>(child: Node<M>, props: Card = Card {}) -> Node<M>
+pub fn card<M>(child: Node<M>, props: Card = Card {}) -> Node<M> {
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.Card(props.elevated), flow: Flow.Overlay(layout.Align.Stretch, layout.Align.Stretch), children: [child] }
+}
 
 /// Tabs options. The active index is zero-based.
 pub struct Tabs {
@@ -916,3 +998,982 @@ pub struct Animate {
 
 /// Animates the chosen visual properties across updates.
 pub extern fn animate<M>(child: Node<M>, transition: motion.Motion, props: Animate = Animate {}) -> Node<M>
+
+// The window runner and test harness use the same arranged scene and hit targets.
+pub struct Frame<M> {
+    pub scene: gfx.Scene
+    pub text_measurements: i64
+    layout: HitLayout<M>
+    measurements: [TextMeasurement]
+}
+
+struct HitLayout<M> {
+    targets: [Target<M>]
+    scrolls: [ScrollTarget]
+}
+
+pub struct HitInfo {
+    pub bounds: geom.Rect
+    pub label: str?
+    pub enabled: bool
+}
+
+pub struct Interaction<M> {
+    pub focus: str
+    pub messages: [M]
+}
+
+pub struct ScrollOffset {
+    pub target: str
+    pub value: f32
+}
+
+struct Target<M> {
+    identity: str
+    key: str?
+    bounds: geom.Rect
+    info: HitInfo
+    action: Action<M>
+}
+
+struct ScrollTarget {
+    identity: str
+    bounds: geom.Rect
+    axis: layout.Axis
+    offset: f32
+    limit: f32
+}
+
+struct Measured<M> {
+    node: Node<M>
+    size: geom.Size
+    children: [Measured<M>]
+}
+
+struct TextMeasurement {
+    identity: str
+    spans: [text_model.Span]
+    width: f32?
+    size: geom.Size
+}
+
+struct Measurements {
+    previous: [TextMeasurement]
+    current: [TextMeasurement]
+    computed: i64
+}
+
+struct FrameOptions {
+    theme: style.Theme
+    focus: str?
+    offsets: [ScrollOffset]
+}
+
+fn maximum(a: f32, b: f32) -> f32 {
+    return if a > b {
+        a
+    } else {
+        b
+    }
+}
+
+fn minimum(a: f32, b: f32) -> f32 {
+    return if a < b {
+        a
+    } else {
+        b
+    }
+}
+
+fn clamp(value: f32, low: f32, high: f32) -> f32 {
+    return maximum(low, minimum(value, high))
+}
+
+fn normalized(value: f32, low: f32, high: f32) -> f32 {
+    if high <= low {
+        return 0.0
+    }
+    return clamp((value - low) / (high - low), 0.0, 1.0)
+}
+
+fn icon_glyph(name: str) -> str {
+    return match name {
+        "add" => "+"
+        "remove" => "−"
+        "check" => "✓"
+        "close" => "×"
+        "search" => "⌕"
+        "menu" => "≡"
+        _ => name
+    }
+}
+
+fn horizontal(axis: layout.Axis) -> bool {
+    return match axis {
+        layout.Axis.Horizontal => true
+        layout.Axis.Vertical => false
+    }
+}
+
+fn main_size(size: geom.Size, axis: layout.Axis) -> f32 {
+    return if horizontal(axis) {
+        size.w
+    } else {
+        size.h
+    }
+}
+
+fn cross_size(size: geom.Size, axis: layout.Axis) -> f32 {
+    return if horizontal(axis) {
+        size.h
+    } else {
+        size.w
+    }
+}
+
+fn size_on(axis: layout.Axis, main: f32, cross: f32) -> geom.Size {
+    if horizontal(axis) {
+        return geom.Size { w: main, h: cross }
+    }
+    return geom.Size { w: cross, h: main }
+}
+
+fn size_of(rect: geom.Rect) -> geom.Size {
+    return geom.Size { w: rect.w, h: rect.h }
+}
+
+fn span_text(content: str, size: f32, family: str?, tint: color.Color?) -> text_model.Span {
+    return text_model.Span { content: content, style: text_model.TextStyle { size: size, family: family, color: tint } }
+}
+
+fn same_weight(a: text_model.FontWeight, b: text_model.FontWeight) -> bool {
+    return match (a, b) {
+        (text_model.FontWeight.Thin, text_model.FontWeight.Thin) => true
+        (text_model.FontWeight.Light, text_model.FontWeight.Light) => true
+        (text_model.FontWeight.Regular, text_model.FontWeight.Regular) => true
+        (text_model.FontWeight.Medium, text_model.FontWeight.Medium) => true
+        (text_model.FontWeight.Semibold, text_model.FontWeight.Semibold) => true
+        (text_model.FontWeight.Bold, text_model.FontWeight.Bold) => true
+        (text_model.FontWeight.Black, text_model.FontWeight.Black) => true
+        _ => false
+    }
+}
+
+fn same_direction(a: text_model.Direction, b: text_model.Direction) -> bool {
+    return match (a, b) {
+        (text_model.Direction.Auto, text_model.Direction.Auto) => true
+        (text_model.Direction.LeftToRight, text_model.Direction.LeftToRight) => true
+        (text_model.Direction.RightToLeft, text_model.Direction.RightToLeft) => true
+        _ => false
+    }
+}
+
+fn font_id(font: text_model.Font?) -> i64 {
+    return match font {
+        Some(font) => font.identity
+        none => 0
+    }
+}
+
+fn same_metrics(a: [text_model.Span], b: [text_model.Span]) -> bool {
+    if a.len != b.len {
+        return false
+    }
+    let mut index: i64 = 0
+    while index < i64(a.len) {
+        let left = a[index]
+        let right = b[index]
+        let style = left.style
+        let other = right.style
+        if left.content != right.content or style.size != other.size or style.italic != other.italic or (style.family ?? "") != (other.family ?? "") or font_id(style.font) != font_id(other.font) or style.line_height == none != (other.line_height == none) or (style.line_height ?? 0.0) != (other.line_height ?? 0.0) or not same_weight(style.weight, other.weight) or not same_direction(style.direction, other.direction) {
+            return false
+        }
+        index += 1
+    }
+    return true
+}
+
+fn old_measurement(history: Measurements, target: str, keyed: bool) -> TextMeasurement? {
+    let index = i64(history.current.len)
+    if index < i64(history.previous.len) and history.previous[index].identity == target {
+        return Some(history.previous[index])
+    }
+    if keyed {
+        for previous in history.previous {
+            if previous.identity == target {
+                return Some(previous)
+            }
+        }
+    }
+    return none
+}
+
+fn measure_text(spans: [text_model.Span], wrap: bool, width: f32, target: str, keyed: bool, history: mut Measurements) -> Result<geom.Size, error.GuiError> {
+    let limit: f32? = if wrap {
+        Some(maximum(1.0, width))
+    } else {
+        none
+    }
+    match old_measurement(history, target, keyed) {
+        Some(previous) => {
+            if (previous.width ?? 0.0) == (limit ?? 0.0) and same_metrics(previous.spans, spans) {
+                history.current.push(previous)
+                return Ok(previous.size)
+            }
+        }
+        none => {}
+    }
+    let metrics = text_model.measure_spans(spans, limit)?
+    let size = geom.Size { w: metrics.width, h: metrics.height }
+    history.current.push(TextMeasurement { identity: target, spans: spans, width: limit, size: size })
+    history.computed += 1
+    return Ok(size)
+}
+
+fn styled_spans(spans: [text_model.Span], family: str?, foreground: color.Color?) -> [text_model.Span] {
+    let mut styled: [text_model.Span] = []
+    for span in spans {
+        let mut next = span
+        if span.style.family == none {
+            next.style.family = family
+        }
+        if span.style.color == none {
+            next.style.color = foreground
+        }
+        styled.push(next)
+    }
+    return styled
+}
+
+fn intrinsic(visual: Visual, size: geom.Size, theme: style.Theme, target: str, keyed: bool, history: mut Measurements) -> Result<geom.Size, error.GuiError> {
+    let body = theme.typography.body_size
+    let family = theme.typography.family
+    match visual {
+        Visual.Text(spans, wrap) => return measure_text(styled_spans(spans, family, none), wrap, size.w, target, keyed, history)
+        Visual.Button(label, _) => {
+            let label_size = measure_text([span_text(label, body, family, none)], false, 0.0, target, keyed, history)?
+            return Ok(geom.Size { w: label_size.w + 28.0, h: maximum(34.0, label_size.h + 12.0) })
+        }
+        Visual.Badge(label, _) => {
+            let label_size = measure_text([span_text(label, theme.typography.caption_size, family, none)], false, 0.0, target, keyed, history)?
+            return Ok(geom.Size { w: label_size.w + 16.0, h: label_size.h + 8.0 })
+        }
+        Visual.Radio(label, _) => {
+            let label_size = measure_text([span_text(label, body, family, none)], false, 0.0, target, keyed, history)?
+            return Ok(geom.Size { w: label_size.w + 48.0, h: maximum(28.0, label_size.h + 8.0) })
+        }
+        Visual.Progress(_) => return Ok(geom.Size { w: 96.0, h: 10.0 })
+        Visual.Divider(axis, thickness) => return Ok(size_on(axis, main_size(size, axis), thickness))
+        Visual.Image(source, _) => return Ok(geom.Size { w: f32(img.width(source)), h: f32(img.height(source)) })
+        _ => return Ok(geom.Size {})
+    }
+}
+
+fn preferred(length: layout.Length, natural: f32) -> f32 {
+    return match length {
+        layout.Length.Pixels(value) => maximum(0.0, value)
+        _ => natural
+    }
+}
+
+fn fill_weight(length: layout.Length) -> f32 {
+    return match length {
+        layout.Length.Fill(value) => maximum(0.0, value)
+        _ => 0.0
+    }
+}
+
+fn main_length(box: WidgetBox, axis: layout.Axis) -> layout.Length {
+    return if horizontal(axis) {
+        box.width
+    } else {
+        box.height
+    }
+}
+
+fn visible_count<M>(children: [Measured<M>]) -> i64 {
+    let mut count: i64 = 0
+    for child in children {
+        if child.node.box.visible {
+            count += 1
+        }
+    }
+    return count
+}
+
+fn track_sizes<M>(children: [Measured<M>], tracks: [layout.Track], columns: i64, axis: layout.Axis, gap: f32, available: f32, allocate: bool) -> [f32] {
+    let count = if horizontal(axis) {
+        columns
+    } else {
+        (visible_count<M>(children) + columns - 1) / columns
+    }
+    let mut sizes: [f32] = []
+    let mut index: i64 = 0
+    while index < count {
+        sizes.push(0.0)
+        index += 1
+    }
+    let mut item: i64 = 0
+    for child in children {
+        if child.node.box.visible {
+            let index = if horizontal(axis) {
+                item % columns
+            } else {
+                item / columns
+            }
+            sizes[index] = maximum(sizes[index], main_size(child.size, axis))
+            item += 1
+        }
+    }
+    let mut total = gap * maximum(0.0, f32(count) - 1.0)
+    let mut weight: f32 = 0.0
+    index = 0
+    while index < count {
+        let track = if index < i64(tracks.len) {
+            tracks[index]
+        } else {
+            layout.Track.Auto
+        }
+        match track {
+            layout.Track.Pixels(value) => {
+                sizes[index] = maximum(0.0, value)
+            }
+            layout.Track.Fraction(value) => {
+                if allocate and value > 0.0 {
+                    sizes[index] = 0.0
+                    weight += value
+                }
+            }
+            _ => {}
+        }
+        total += sizes[index]
+        index += 1
+    }
+    if weight > 0.0 {
+        index = 0
+        while index < count {
+            if index < i64(tracks.len) {
+                match tracks[index] {
+                    layout.Track.Fraction(value) => {
+                        sizes[index] = maximum(0.0, available - total) * maximum(0.0, value) / weight
+                    }
+                    _ => {}
+                }
+            }
+            index += 1
+        }
+    }
+    return sizes
+}
+
+fn total_tracks(sizes: [f32], gap: f32) -> f32 {
+    let mut result = gap * maximum(0.0, f32(sizes.len) - 1.0)
+    for size in sizes {
+        result += size
+    }
+    return result
+}
+
+fn natural_size<M>(flow: Flow, children: [Measured<M>], available: geom.Size) -> geom.Size {
+    match flow {
+        Flow.Linear(axis, gap, _, _) => {
+            let mut main = gap * maximum(0.0, f32(visible_count<M>(children)) - 1.0)
+            let mut cross: f32 = 0.0
+            for child in children {
+                if child.node.box.visible {
+                    main += main_size(child.size, axis)
+                    cross = maximum(cross, cross_size(child.size, axis))
+                }
+            }
+            return size_on(axis, main, cross)
+        }
+        Flow.Grid(columns, rows, column_gap, row_gap) => {
+            if columns.len == 0 {
+                return geom.Size {}
+            }
+            let widths = track_sizes<M>(children, columns, i64(columns.len), layout.Axis.Horizontal, column_gap, available.w, false)
+            let heights = track_sizes<M>(children, rows, i64(columns.len), layout.Axis.Vertical, row_gap, available.h, false)
+            return geom.Size { w: total_tracks(widths, column_gap), h: total_tracks(heights, row_gap) }
+        }
+        Flow.Wrap(axis, gap, line_gap, _) => {
+            let limit = main_size(available, axis)
+            let mut total_main: f32 = 0.0
+            let mut total_cross: f32 = 0.0
+            let mut used: f32 = 0.0
+            let mut depth: f32 = 0.0
+            for child in children {
+                if child.node.box.visible {
+                    let extent = main_size(child.size, axis)
+                    let next = if used == 0.0 {
+                        extent
+                    } else {
+                        used + gap + extent
+                    }
+                    if used > 0.0 and next > limit {
+                        total_main = maximum(total_main, used)
+                        total_cross += depth + line_gap
+                        used = extent
+                        depth = cross_size(child.size, axis)
+                    } else {
+                        used = next
+                        depth = maximum(depth, cross_size(child.size, axis))
+                    }
+                }
+            }
+            return size_on(axis, maximum(total_main, used), total_cross + depth)
+        }
+        _ => {
+            let mut size = geom.Size {}
+            for child in children {
+                if child.node.box.visible {
+                    size.w = maximum(size.w, child.size.w)
+                    size.h = maximum(size.h, child.size.h)
+                }
+            }
+            return size
+        }
+    }
+}
+
+fn measure<M>(node: Node<M>, available: geom.Size, theme: style.Theme, path: str, history: mut Measurements) -> Result<Measured<M>, error.GuiError> {
+    let mut children: [Measured<M>] = []
+    if not node.box.visible {
+        return Ok(Measured<M> { node: node, size: geom.Size {}, children: children })
+    }
+    let outer = geom.Rect { w: preferred(node.box.width, available.w), h: preferred(node.box.height, available.h) }
+    let area = size_of(geom.inset(geom.inset(outer, node.box.margin), node.box.padding))
+    let mut index: i64 = 0
+    for child in node.children {
+        children.push(measure<M>(child, area, theme, "{path}/{index}", history)?)
+        index += 1
+    }
+    let own = intrinsic(node.visual, area, theme, identity(node.box.key, path), node.box.key != none, history)?
+    let content = natural_size<M>(node.flow, children, area)
+    let edges = node.box.padding
+    let margin = node.box.margin
+    let size = geom.Size { w: preferred(node.box.width, maximum(own.w, content.w) + edges.left + edges.right) + margin.left + margin.right, h: preferred(node.box.height, maximum(own.h, content.h) + edges.top + edges.bottom) + margin.top + margin.bottom }
+    return Ok(Measured<M> { node: node, size: size, children: children })
+}
+
+fn identity(key: str?, path: str) -> str {
+    return match key {
+        Some(key) => "key:{key}"
+        none => path
+    }
+}
+
+fn fit(length: layout.Length, natural: f32, available: f32, align: layout.Align) -> f32 {
+    return match length {
+        layout.Length.Pixels(_) => minimum(natural, available)
+        layout.Length.Fill(_) => available
+        _ => match align {
+            layout.Align.Stretch => available
+            _ => minimum(natural, available)
+        }
+    }
+}
+
+fn align_offset(align: layout.Align, remaining: f32) -> f32 {
+    return match align {
+        layout.Align.Center => remaining / 2.0
+        layout.Align.End => remaining
+        _ => 0.0
+    }
+}
+
+fn aligned<M>(child: Measured<M>, area: geom.Rect, x: layout.Align, y: layout.Align) -> geom.Rect {
+    let w = fit(child.node.box.width, child.size.w, area.w, x)
+    let h = fit(child.node.box.height, child.size.h, area.h, y)
+    return geom.Rect { x: area.x + align_offset(x, area.w - w), y: area.y + align_offset(y, area.h - h), w: w, h: h }
+}
+
+fn along(area: geom.Rect, axis: layout.Axis, main: f32, cross: f32, size: f32, depth: f32) -> geom.Rect {
+    if horizontal(axis) {
+        return geom.Rect { x: area.x + main, y: area.y + cross, w: size, h: depth }
+    }
+    return geom.Rect { x: area.x + cross, y: area.y + main, w: depth, h: size }
+}
+
+fn cross_length(box: WidgetBox, axis: layout.Axis) -> layout.Length {
+    return if horizontal(axis) {
+        box.height
+    } else {
+        box.width
+    }
+}
+
+fn arrange_linear<M>(children: [Measured<M>], area: geom.Rect, axis: layout.Axis, gap: f32, align: layout.Align, justify: layout.Justify) -> [geom.Rect] {
+    let count = f32(visible_count<M>(children))
+    let available = main_size(size_of(area), axis)
+    let available_cross = cross_size(size_of(area), axis)
+    let mut occupied = gap * maximum(0.0, count - 1.0)
+    let mut weights: f32 = 0.0
+    for child in children {
+        if child.node.box.visible {
+            let weight = fill_weight(main_length(child.node.box, axis))
+            if weight > 0.0 {
+                weights += weight
+            } else {
+                occupied += main_size(child.size, axis)
+            }
+        }
+    }
+    let free = maximum(0.0, available - occupied)
+    let mut position: f32 = 0.0
+    let mut spacing = gap
+    if weights == 0.0 and count > 0.0 {
+        match justify {
+            layout.Justify.Center => {
+                position = free / 2.0
+            }
+            layout.Justify.End => {
+                position = free
+            }
+            layout.Justify.SpaceBetween => {
+                spacing += free / maximum(1.0, count - 1.0)
+            }
+            layout.Justify.SpaceAround => {
+                position = free / count / 2.0
+                spacing += free / count
+            }
+            layout.Justify.SpaceEvenly => {
+                position = free / (count + 1.0)
+                spacing += position
+            }
+            _ => {}
+        }
+    }
+    let mut rectangles: [geom.Rect] = []
+    for child in children {
+        if child.node.box.visible {
+            let weight = fill_weight(main_length(child.node.box, axis))
+            let size = if weight > 0.0 {
+                free * weight / weights
+            } else {
+                main_size(child.size, axis)
+            }
+            let depth = fit(cross_length(child.node.box, axis), cross_size(child.size, axis), available_cross, align)
+            rectangles.push(along(area, axis, position, align_offset(align, available_cross - depth), size, depth))
+            position += size + spacing
+        } else {
+            rectangles.push(geom.Rect {})
+        }
+    }
+    return rectangles
+}
+
+fn track_start(sizes: [f32], index: i64, gap: f32) -> f32 {
+    let mut position = f32(index) * gap
+    let mut i: i64 = 0
+    while i < index {
+        position += sizes[i]
+        i += 1
+    }
+    return position
+}
+
+fn arrange_grid<M>(children: [Measured<M>], area: geom.Rect, columns: [layout.Track], rows: [layout.Track], x_gap: f32, y_gap: f32) -> [geom.Rect] {
+    let mut rectangles: [geom.Rect] = []
+    let count = i64(columns.len)
+    if count == 0 {
+        for child in children {
+            rectangles.push(geom.Rect {})
+        }
+        return rectangles
+    }
+    let widths = track_sizes<M>(children, columns, count, layout.Axis.Horizontal, x_gap, area.w, true)
+    let heights = track_sizes<M>(children, rows, count, layout.Axis.Vertical, y_gap, area.h, true)
+    let mut index: i64 = 0
+    for child in children {
+        if child.node.box.visible {
+            let column = index % count
+            let row = index / count
+            let cell = geom.Rect { x: area.x + track_start(widths, column, x_gap), y: area.y + track_start(heights, row, y_gap), w: widths[column], h: heights[row] }
+            rectangles.push(aligned<M>(child, cell, layout.Align.Stretch, layout.Align.Stretch))
+            index += 1
+        } else {
+            rectangles.push(geom.Rect {})
+        }
+    }
+    return rectangles
+}
+
+fn arrange_wrap<M>(children: [Measured<M>], area: geom.Rect, axis: layout.Axis, gap: f32, line_gap: f32, align: layout.Align) -> [geom.Rect] {
+    let mut rectangles: [geom.Rect] = []
+    let limit = main_size(size_of(area), axis)
+    let mut main: f32 = 0.0
+    let mut cross: f32 = 0.0
+    let mut depth: f32 = 0.0
+    let mut first: i64 = 0
+    let mut index: i64 = 0
+    for child in children {
+        if child.node.box.visible {
+            let size = main_size(child.size, axis)
+            if main > 0.0 and main + size > limit {
+                align_wrap_line(rectangles, first, index, axis, align, depth)
+                first = index
+                cross += depth + line_gap
+                main = 0.0
+                depth = 0.0
+            }
+            let extent = cross_size(child.size, axis)
+            rectangles.push(along(area, axis, main, cross, size, extent))
+            depth = maximum(depth, extent)
+            main += size + gap
+        } else {
+            rectangles.push(geom.Rect {})
+        }
+        index += 1
+    }
+    align_wrap_line(rectangles, first, index, axis, align, depth)
+    return rectangles
+}
+
+fn align_wrap_line(rectangles: mut [geom.Rect], first: i64, end: i64, axis: layout.Axis, align: layout.Align, depth: f32) {
+    let mut index = first
+    while index < end {
+        let mut rect = rectangles[index]
+        let delta = align_offset(align, depth - cross_size(size_of(rect), axis))
+        if horizontal(axis) {
+            rect.y += delta
+        } else {
+            rect.x += delta
+        }
+        rectangles[index] = rect
+        index += 1
+    }
+}
+
+fn paint_rect(scene: mut gfx.Scene, bounds: geom.Rect, radius: f32, tint: color.Color) {
+    if bounds.w > 0.0 and bounds.h > 0.0 {
+        if radius > 0.0 {
+            gfx.fill_rounded_rect(scene, bounds, radius, gfx.Paint.Solid(tint))
+        } else {
+            gfx.fill_rect(scene, bounds, gfx.Paint.Solid(tint))
+        }
+    }
+}
+
+fn paint_label(scene: mut gfx.Scene, label: str, bounds: geom.Rect, theme: style.Theme, size: f32, tint: color.Color) {
+    if label != "" and bounds.w > 0.0 and bounds.h > 0.0 {
+        gfx.draw_text(scene, bounds, [span_text(label, size, theme.typography.family, Some(tint))])
+    }
+}
+
+fn emphasis(variant: Variant, theme: style.Theme) -> (color.Color, color.Color) {
+    return match variant {
+        Variant.Primary => (theme.palette.accent, theme.palette.accent_text)
+        Variant.Danger => (theme.palette.danger, theme.palette.accent_text)
+        Variant.Neutral => (theme.palette.surface, theme.palette.text)
+        Variant.Ghost => (color.rgba(0.0, 0.0, 0.0, 0.0), theme.palette.text)
+    }
+}
+
+fn paint_visual(scene: mut gfx.Scene, visual: Visual, bounds: geom.Rect, area: geom.Rect, theme: style.Theme, enabled: bool, focused: bool) {
+    let palette = theme.palette
+    let radius = theme.corner_radius
+    let body = theme.typography.body_size
+    let foreground = if enabled {
+        palette.text
+    } else {
+        palette.muted_text
+    }
+    if focused {
+        paint_rect(scene, geom.Rect { x: bounds.x - 2.0, y: bounds.y - 2.0, w: bounds.w + 4.0, h: bounds.h + 4.0 }, radius + 2.0, palette.focus)
+    }
+    match visual {
+        Visual.Text(spans, wrap) => {
+            let styled = styled_spans(spans, theme.typography.family, Some(foreground))
+            if wrap {
+                gfx.draw_text(scene, area, styled)
+            } else {
+                gfx.push_clip(scene, area)
+                gfx.draw_text(scene, geom.Rect { x: area.x, y: area.y, w: 32767.0, h: area.h }, styled)
+                gfx.pop_clip(scene)
+            }
+        }
+        Visual.Image(source, preserve) => {
+            let mut destination = area
+            if preserve and img.width(source) > 0 and img.height(source) > 0 {
+                let ratio = minimum(area.w / f32(img.width(source)), area.h / f32(img.height(source)))
+                destination.w = f32(img.width(source)) * ratio
+                destination.h = f32(img.height(source)) * ratio
+                destination.x += (area.w - destination.w) / 2.0
+                destination.y += (area.h - destination.h) / 2.0
+            }
+            gfx.draw_image(scene, source, destination)
+        }
+        Visual.Divider(axis, thickness) => {
+            let line = along(area, axis, 0.0, 0.0, main_size(size_of(area), axis), thickness)
+            paint_rect(scene, line, 0.0, palette.border)
+        }
+        Visual.Button(label, variant) => {
+            let (background, ink) = emphasis(variant, theme)
+            paint_rect(scene, bounds, radius, if enabled {
+                background
+            } else {
+                palette.surface
+            })
+            gfx.push_clip(scene, area)
+            paint_label(scene, label, geom.inset(area, geom.Insets { left: 14.0, top: maximum(0.0, (area.h - body * 1.2) / 2.0) }), theme, body, if enabled {
+                ink
+            } else {
+                foreground
+            })
+            gfx.pop_clip(scene)
+        }
+        Visual.Badge(label, variant) => {
+            let (background, ink) = emphasis(variant, theme)
+            paint_rect(scene, bounds, bounds.h / 2.0, background)
+            paint_label(scene, label, geom.inset(area, geom.Insets { left: 8.0, top: 4.0 }), theme, theme.typography.caption_size, ink)
+        }
+        Visual.Radio(label, selected) => {
+            let y = area.y + maximum(0.0, (area.h - 18.0) / 2.0)
+            let base = geom.Rect { x: area.x, y: y, w: 18.0, h: 18.0 }
+            paint_rect(scene, base, 9.0, if selected and enabled {
+                palette.accent
+            } else {
+                palette.border
+            })
+            if selected {
+                paint_rect(scene, geom.Rect { x: base.x + 5.0, y: y + 5.0, w: 8.0, h: 8.0 }, 4.0, palette.accent_text)
+            }
+            paint_label(scene, label, geom.inset(area, geom.Insets { left: 28.0, top: maximum(0.0, (area.h - body * 1.2) / 2.0) }), theme, body, foreground)
+        }
+        Visual.Progress(value) => {
+            paint_rect(scene, area, area.h / 2.0, palette.border)
+            paint_rect(scene, geom.Rect { x: area.x, y: area.y, w: area.w * value, h: area.h }, area.h / 2.0, palette.accent)
+        }
+        Visual.Surface(background, border, corner) => {
+            match border {
+                Some(tint) => {
+                    paint_rect(scene, bounds, corner, tint)
+                    paint_rect(scene, geom.inset(bounds, geom.uniform_insets(1.0)), corner, background ?? palette.background)
+                }
+                none => {
+                    match background {
+                        Some(tint) => paint_rect(scene, bounds, corner, tint)
+                        none => {}
+                    }
+                }
+            }
+        }
+        Visual.Card(elevated) => {
+            if elevated {
+                let shadow = geom.Rect { x: bounds.x, y: bounds.y + 3.0, w: bounds.w, h: bounds.h }
+                paint_rect(scene, shadow, radius, palette.border)
+            }
+            paint_rect(scene, bounds, radius, palette.surface)
+        }
+        Visual.Empty => {}
+    }
+}
+
+fn label_for(box: WidgetBox, visual: Visual) -> str? {
+    if box.label != none {
+        return box.label
+    }
+    return match visual {
+        Visual.Button(label, _) => Some(label)
+        Visual.Radio(label, _) => Some(label)
+        Visual.Badge(label, _) => Some(label)
+        Visual.Text(spans, _) => {
+            let mut label = ""
+            for span in spans {
+                label = label + span.content
+            }
+            Some(label)
+        }
+        _ => none
+    }
+}
+
+fn stored_offset(offsets: [ScrollOffset], target: str, limit: f32) -> f32 {
+    for offset in offsets {
+        if offset.target == target {
+            return clamp(offset.value, 0.0, limit)
+        }
+    }
+    return 0.0
+}
+
+fn visit<M>(item: Measured<M>, allocation: geom.Rect, clip: geom.Rect, path: str, enabled: bool, scene: mut gfx.Scene, hits: mut HitLayout<M>, options: FrameOptions) {
+    let node = item.node
+    if not node.box.visible {
+        return
+    }
+    let bounds = geom.inset(allocation, node.box.margin)
+    let hit = geom.intersection(bounds, clip) ?? return
+    let area = geom.inset(bounds, node.box.padding)
+    let active = enabled and node.box.enabled
+    let target = identity(node.box.key, path)
+    if node.box.key != none or actionable<M>(node.action) {
+        hits.targets.push(Target<M> { identity: target, key: node.box.key, bounds: bounds, info: HitInfo { bounds: hit, label: label_for(node.box, node.visual), enabled: active }, action: node.action })
+    }
+    paint_visual(scene, node.visual, bounds, area, options.theme, active, active and (options.focus ?? "") == target)
+    let rectangles: [geom.Rect] = match node.flow {
+        Flow.Leaf => []
+        Flow.Linear(axis, gap, align, justify) => arrange_linear<M>(item.children, area, axis, gap, align, justify)
+        Flow.Grid(columns, rows, x_gap, y_gap) => arrange_grid<M>(item.children, area, columns, rows, x_gap, y_gap)
+        Flow.Wrap(axis, gap, line_gap, align) => arrange_wrap<M>(item.children, area, axis, gap, line_gap, align)
+        Flow.Overlay(x, y) => {
+            let mut slots: [geom.Rect] = []
+            for child in item.children {
+                slots.push(aligned<M>(child, area, x, y))
+            }
+            slots
+        }
+        Flow.Scroll(axis, show_bar) => {
+            let visible = geom.intersection(area, clip) ?? return
+            let child = item.children[0]
+            let viewport = main_size(size_of(area), axis)
+            let length = maximum(viewport, main_size(child.size, axis))
+            let depth = cross_size(size_of(area), axis)
+            let limit = length - viewport
+            let offset = stored_offset(options.offsets, target, limit)
+            hits.scrolls.push(ScrollTarget { identity: target, bounds: visible, axis: axis, offset: offset, limit: limit })
+            gfx.push_clip(scene, visible)
+            visit<M>(child, along(area, axis, 0.0 - offset, 0.0, length, depth), visible, "{path}/0", active, scene, hits, options)
+            if show_bar and limit > 0.0 {
+                let thumb = maximum(8.0, viewport * viewport / length)
+                let position = (viewport - thumb) * offset / limit
+                paint_rect(scene, along(area, axis, position, maximum(0.0, depth - 4.0), thumb, 4.0), 2.0, options.theme.palette.border)
+            }
+            gfx.pop_clip(scene)
+            return
+        }
+    }
+    let mut index: i64 = 0
+    for child in item.children {
+        visit<M>(child, rectangles[index], clip, "{path}/{index}", active, scene, hits, options)
+        index += 1
+    }
+}
+
+/// Arranges and records a declarative view using logical coordinates.
+pub fn compose<M>(node: Node<M>, size: geom.Size, theme: style.Theme, focus: str?, offsets: [ScrollOffset]) -> Result<Frame<M>, error.GuiError> {
+    return compose_again<M>(node, size, theme, focus, offsets, none)
+}
+
+/// Arranges a view and reuses unchanged text measurements from the previous frame.
+pub fn compose_again<M>(node: Node<M>, size: geom.Size, theme: style.Theme, focus: str?, offsets: [ScrollOffset], previous: Frame<M>?) -> Result<Frame<M>, error.GuiError> {
+    let bounds = geom.Rect { w: maximum(0.0, size.w), h: maximum(0.0, size.h) }
+    let cached: [TextMeasurement] = match previous {
+        Some(frame) => frame.measurements
+        none => []
+    }
+    let mut history = Measurements { previous: cached, current: [], computed: 0 }
+    let measured = measure<M>(node, size_of(bounds), theme, "path:0", history)?
+    let mut scene = gfx.scene()
+    let mut hits = HitLayout<M> { targets: [], scrolls: [] }
+    paint_rect(scene, bounds, 0.0, theme.palette.background)
+    let area = aligned<M>(measured, bounds, layout.Align.Stretch, layout.Align.Stretch)
+    visit<M>(measured, area, bounds, "path:0", true, scene, hits, FrameOptions { theme: theme, focus: focus, offsets: offsets })
+    return Ok(Frame<M> { scene: scene, text_measurements: history.computed, layout: hits, measurements: history.current })
+}
+
+fn keyed_target<M>(frame: Frame<M>, key: str) -> Target<M>? {
+    for target in frame.layout.targets {
+        if (target.key ?? "") == key and target.key != none {
+            return Some(target)
+        }
+    }
+    return none
+}
+
+/// Returns the arranged bounds and accessibility label for a visible key.
+pub fn find_key<M>(frame: Frame<M>, key: str) -> HitInfo? {
+    let target = keyed_target<M>(frame, key) ?? return none
+    return Some(target.info)
+}
+
+/// Resolves a key to a focusable widget in the current view.
+pub fn focus_key<M>(frame: Frame<M>, key: str) -> str? {
+    let target = keyed_target<M>(frame, key) ?? return none
+    if actionable<M>(target.action) and target.info.enabled {
+        return Some(target.identity)
+    }
+    return none
+}
+
+fn focused_target<M>(frame: Frame<M>, focus: str?) -> Target<M>? {
+    let identity = focus ?? return none
+    for target in frame.layout.targets {
+        if target.identity == identity and target.info.enabled {
+            return Some(target)
+        }
+    }
+    return none
+}
+
+fn actionable<M>(action: Action<M>) -> bool {
+    return match action {
+        Action.None => false
+        _ => true
+    }
+}
+
+fn activate<M>(target: Target<M>) -> Interaction<M>? {
+    if not target.info.enabled {
+        return none
+    }
+    return match target.action {
+        Action.None => none
+        Action.Press(message) => Some(Interaction<M> { focus: target.identity, messages: [message] })
+    }
+}
+
+/// Activates the topmost actionable widget at a logical position.
+pub fn click_at<M>(frame: Frame<M>, position: geom.Point) -> Interaction<M>? {
+    let mut index = i64(frame.layout.targets.len) - 1
+    while index >= 0 {
+        let target = frame.layout.targets[index]
+        if geom.contains(target.info.bounds, position) {
+            let result = activate<M>(target)
+            if result != none {
+                return result
+            }
+        }
+        index -= 1
+    }
+    return none
+}
+
+/// Activates a specific visible widget by key.
+pub fn click_key<M>(frame: Frame<M>, key: str) -> Interaction<M>? {
+    let target = keyed_target<M>(frame, key) ?? return none
+    return activate<M>(target)
+}
+
+/// Activates the focused widget when Enter or Space is pressed.
+pub fn edit_key<M>(frame: Frame<M>, focus: str?, key: event.Key) -> [M] {
+    let target = focused_target<M>(frame, focus) ?? return []
+    match key {
+        event.Key.Enter => {}
+        event.Key.Space => {}
+        _ => return []
+    }
+    let interaction = activate<M>(target) ?? return []
+    return interaction.messages
+}
+
+/// Calculates a changed scroll offset for the innermost scrollable viewport.
+pub fn scroll_at<M>(frame: Frame<M>, position: geom.Point, delta: geom.Point) -> ScrollOffset? {
+    let mut index = i64(frame.layout.scrolls.len) - 1
+    while index >= 0 {
+        let viewport = frame.layout.scrolls[index]
+        if geom.contains(viewport.bounds, position) {
+            let distance = if horizontal(viewport.axis) {
+                delta.x
+            } else {
+                delta.y
+            }
+            let offset = clamp(viewport.offset + distance, 0.0, viewport.limit)
+            if offset != viewport.offset {
+                return Some(ScrollOffset { target: viewport.identity, value: offset })
+            }
+        }
+        index -= 1
+    }
+    return none
+}

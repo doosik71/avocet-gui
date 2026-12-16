@@ -84,6 +84,13 @@ pub fn close(id: WindowId) -> Result<(), error.GuiError> {
     }, "close")
 }
 
+/// Schedules a redraw event for an open window.
+pub fn request_redraw(id: WindowId) -> Result<(), error.GuiError> {
+    return native_status.checked(ffi {
+        native.ag_request_redraw(id.value)
+    }, "request redraw")
+}
+
 /// Sets the title of an open window.
 pub fn set_title(id: WindowId, title: str) -> Result<(), error.GuiError> {
     if title.contains("\0") {

@@ -23,6 +23,7 @@
 #define AG_POINTER 10
 #define AG_SCROLL 11
 #define AG_KEY 12
+#define AG_THEME_CHANGED 13
 
 #define AG_POINTER_ENTER 0
 #define AG_POINTER_MOVE 1
@@ -115,6 +116,8 @@ int32_t ag_set_minimized(int64_t id, int32_t enabled);
 int32_t ag_set_visible(int64_t id, int32_t visible);
 int32_t ag_is_focused(int64_t id);
 float ag_scale_factor(int64_t id);
+int32_t ag_request_redraw(int64_t id);
+int32_t ag_system_dark(void);
 
 struct ag_event ag_next_event(int64_t timeout_ms);
 int32_t ag_begin_event_run(void);
@@ -122,6 +125,9 @@ struct ag_event ag_run_next_event(void);
 void ag_end_event_run(void);
 
 int32_t ag_begin_frame(int64_t id);
+int32_t ag_begin_offscreen(int32_t width, int32_t height);
+int32_t ag_end_offscreen(uint8_t *rgba, int64_t byte_count);
+void ag_cancel_offscreen(void);
 int32_t ag_fill_rect(int64_t id, float x, float y, float width, float height,
                      float r, float g, float b, float a);
 int32_t ag_renderer_set_solid_fill(int64_t window, float r, float g, float b, float a);

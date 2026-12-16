@@ -8,6 +8,15 @@
 
 static const wchar_t window_class[] = L"AvocetGUI.Window";
 
+int32_t ag_system_dark(void)
+{
+    DWORD light = 1, size = sizeof light;
+    LSTATUS status = RegGetValueW(HKEY_CURRENT_USER,
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+        L"AppsUseLightTheme", RRF_RT_REG_DWORD, NULL, &light, &size);
+    return status == ERROR_SUCCESS && light == 0;
+}
+
 struct win_window {
     HWND handle;
     DWORD style;
@@ -162,6 +171,10 @@ static LRESULT handle_window_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     }
     if (!win->ready) return DefWindowProcW(hwnd, msg, wp, lp);
     switch (msg) {
+    case WM_SETTINGCHANGE:
+    case WM_THEMECHANGED:
+        ag_emit(w, AG_THEME_CHANGED, 0, 0);
+        break;
     case WM_CLOSE:
         ag_emit(w, AG_CLOSE_REQUESTED, 0, 0);
         return 0;

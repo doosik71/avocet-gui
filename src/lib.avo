@@ -1,5 +1,7 @@
 use cmd
 use error
+use event
+use geom
 use style
 use ui
 use window
@@ -19,3 +21,164 @@ pub extern fn run<S, M>(app: App<S, M>) -> Result<(), error.GuiError>
 
 /// Returns the library version as a semantic-version string.
 pub extern fn version() -> str
+
+/// The current layout, theme, focus, and pending commands of a declarative view.
+pub struct Runtime<M> {
+    pub frame: ui.Frame<M>
+    pub size: geom.Size
+    root: ui.Node<M>
+    focus: str?
+    offsets: [ui.ScrollOffset]
+    pending: [M]
+    theme_mode: style.ThemeMode
+    theme: style.Theme?
+}
+
+/// Input messages and the window action required after processing an event.
+pub struct Reaction<M> {
+    pub messages: [M] = []
+    pub redraw: bool = false
+    pub exit: bool = false
+}
+
+fn active_theme(mode: style.ThemeMode, theme: style.Theme?) -> style.Theme {
+    return theme ?? match mode {
+        style.ThemeMode.Light => style.light()
+        style.ThemeMode.Dark => style.dark()
+        style.ThemeMode.System => style.system()
+    }
+}
+
+/// Arranges an initial view without opening a window.
+pub fn mount_view<M>(view: ui.Node<M>, size: geom.Size, mode: style.ThemeMode = style.ThemeMode.System, theme: style.Theme? = none) -> Result<Runtime<M>, error.GuiError> {
+    if not (size.w > 0.0 and size.h > 0.0 and size.w <= 32767.0 and size.h <= 32767.0) {
+        return Err(error.GuiError { kind: error.ErrorKind.InvalidArgument, message: "mount: invalid view size" })
+    }
+    let frame = ui.compose<M>(view, size, active_theme(mode, theme), none, [])?
+    return Ok(Runtime<M> { frame: frame, size: size, root: view, focus: none, offsets: [], pending: [], theme_mode: mode, theme: theme })
+}
+
+fn rebuild<M>(runtime: mut Runtime<M>) -> Result<(), error.GuiError> {
+    runtime.frame = ui.compose_again<M>(runtime.root, runtime.size, active_theme(runtime.theme_mode, runtime.theme), runtime.focus, runtime.offsets, Some(runtime.frame))?
+    return Ok(())
+}
+
+/// Sets the new view after a state change and records the update's commands.
+pub fn update_view<M>(runtime: mut Runtime<M>, view: ui.Node<M>, command: cmd.Cmd<M>) -> Result<(), error.GuiError> {
+    runtime.root = view
+    let mut focus: str? = none
+    for effect in cmd.effects<M>(command) {
+        match effect {
+            cmd.Effect.NextFrame(message) => {
+                runtime.pending.push(message)
+            }
+            cmd.Effect.Focus(key) => {
+                focus = Some(key)
+            }
+            cmd.Effect.Theme(mode) => {
+                runtime.theme_mode = mode
+                runtime.theme = none
+            }
+        }
+    }
+    rebuild<M>(runtime)?
+    match focus {
+        Some(key) => {
+            let target = ui.focus_key<M>(runtime.frame, key)
+            if target != none and runtime.focus != target {
+                runtime.focus = target
+                rebuild<M>(runtime)?
+            }
+        }
+        none => {}
+    }
+    return Ok(())
+}
+
+/// Takes messages scheduled for the next frame after presenting the current frame.
+pub fn frame_messages<M>(runtime: mut Runtime<M>) -> [M] {
+    let pending = runtime.pending
+    runtime.pending = []
+    return pending
+}
+
+/// Moves focus and returns the application messages from a widget activation.
+pub fn activate_view<M>(runtime: mut Runtime<M>, input: ui.Interaction<M>) -> Result<Reaction<M>, error.GuiError> {
+    let changed = (runtime.focus ?? "") != input.focus
+    if changed {
+        runtime.focus = Some(input.focus)
+        rebuild<M>(runtime)?
+    }
+    return Ok(Reaction<M> { messages: input.messages, redraw: changed })
+}
+
+fn apply_scroll<M>(runtime: mut Runtime<M>, offset: ui.ScrollOffset) -> Result<(), error.GuiError> {
+    let mut index: i64 = 0
+    while index < i64(runtime.offsets.len) {
+        if runtime.offsets[index].target == offset.target {
+            runtime.offsets[index] = offset
+            return rebuild<M>(runtime)
+        }
+        index += 1
+    }
+    runtime.offsets.push(offset)
+    return rebuild<M>(runtime)
+}
+
+/// Interprets platform events for one window and its current declarative view.
+pub fn handle_view_event<M>(runtime: mut Runtime<M>, id: window.WindowId, current: event.Event) -> Result<Reaction<M>, error.GuiError> {
+    match current {
+        event.Event.Window(event.WindowEvent.CloseRequested(target)) => {
+            return Ok(Reaction<M> { exit: target.value == id.value })
+        }
+        event.Event.Window(event.WindowEvent.Resized { window: target, size: size }) => {
+            if target.value == id.value and (runtime.size.w != size.w or runtime.size.h != size.h) {
+                runtime.size = size
+                rebuild<M>(runtime)?
+            }
+        }
+        event.Event.Window(event.WindowEvent.RedrawRequested(target)) => {
+            return Ok(Reaction<M> { redraw: target.value == id.value })
+        }
+        event.Event.Pointer(pointer) => {
+            if pointer.window.value == id.value {
+                match (pointer.action, pointer.button) {
+                    (event.PointerAction.Up, Some(event.PointerButton.Primary)) => {
+                        let input = ui.click_at<M>(runtime.frame, pointer.position) ?? return Ok(Reaction<M> {})
+                        return activate_view<M>(runtime, input)
+                    }
+                    _ => {}
+                }
+            }
+        }
+        event.Event.Scroll(scroll) => {
+            if scroll.window.value == id.value {
+                let changed = ui.scroll_at<M>(runtime.frame, scroll.position, scroll.delta) ?? return Ok(Reaction<M> {})
+                apply_scroll<M>(runtime, changed)?
+                return Ok(Reaction<M> { redraw: true })
+            }
+        }
+        event.Event.Key(key) => {
+            if key.window.value == id.value {
+                match (key.action, key.key) {
+                    (event.KeyAction.Up, _) => {}
+                    (_, event.Key.Escape) => return Ok(Reaction<M> { exit: true })
+                    _ => return Ok(Reaction<M> { messages: ui.edit_key<M>(runtime.frame, runtime.focus, key.key) })
+                }
+            }
+        }
+        event.Event.ThemeChanged => {
+            if runtime.theme == none {
+                match runtime.theme_mode {
+                    style.ThemeMode.System => {
+                        rebuild<M>(runtime)?
+                        return Ok(Reaction<M> { redraw: true })
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    return Ok(Reaction<M> {})
+}

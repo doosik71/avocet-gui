@@ -15,6 +15,8 @@ static int64_t next_id = 1;
 static struct event_node *head, *tail;
 static bool event_allocation_failed;
 static bool event_run_active;
+static uint32_t *offscreen_frame;
+static size_t offscreen_count;
 
 bool ag_events_pending(void)
 {
@@ -40,6 +42,22 @@ static struct ag_window *find_window(int64_t id)
     }
     return NULL;
 }
+
+int32_t ag_request_redraw(int64_t id)
+{
+    struct ag_window *w = find_window(id);
+    if (!w) return AG_CLOSED;
+    ag_emit(w, AG_REDRAW, 0, 0);
+    return 0;
+}
+
+#ifndef _WIN32
+int32_t ag_system_dark(void)
+{
+    const char *theme = getenv("GTK_THEME");
+    return theme && (strstr(theme, ":dark") || strstr(theme, "-dark"));
+}
+#endif
 
 void ag_input(struct ag_window *w, int kind, int action, int code, int modifiers,
               int raw_key, float x, float y, float dx, float dy)
@@ -274,6 +292,60 @@ int32_t ag_begin_frame(int64_t id)
         w->frame_height = height;
     }
     return ag_renderer_begin(id, w->frame, width, height, w->scale);
+}
+
+/* Negative ID reserved for the offscreen renderer. Window IDs are positive. */
+int32_t ag_begin_offscreen(int32_t width, int32_t height)
+{
+    if (offscreen_frame || width <= 0 || height <= 0 || width > 32767 || height > 32767 ||
+        (int64_t)width * height > 67108864) return AG_INVALID;
+    size_t count = (size_t)width * height;
+    uint32_t *pixels = calloc(count, sizeof *pixels);
+    if (!pixels) return AG_RENDER;
+    int32_t status = ag_renderer_begin(-1, pixels, width, height, 1.0f);
+    if (status < 0) {
+        free(pixels);
+        return status;
+    }
+    offscreen_frame = pixels;
+    offscreen_count = count;
+    return 0;
+}
+
+static void free_offscreen(void)
+{
+    free(offscreen_frame);
+    offscreen_frame = NULL;
+    offscreen_count = 0;
+}
+
+int32_t ag_end_offscreen(uint8_t *rgba, int64_t byte_count)
+{
+    if (!offscreen_frame) return AG_INVALID;
+    int32_t status = ag_renderer_end(-1);
+    if (status == 0) {
+        if (rgba && byte_count == (int64_t)offscreen_count * 4) {
+            for (size_t i = 0; i < offscreen_count; ++i) {
+                uint32_t pixel = offscreen_frame[i];
+                rgba[i * 4] = (uint8_t)(pixel >> 16);
+                rgba[i * 4 + 1] = (uint8_t)(pixel >> 8);
+                rgba[i * 4 + 2] = (uint8_t)pixel;
+                rgba[i * 4 + 3] = 255;
+            }
+        } else {
+            status = AG_INVALID;
+        }
+    }
+    free_offscreen();
+    return status;
+}
+
+void ag_cancel_offscreen(void)
+{
+    if (offscreen_frame) {
+        ag_renderer_cancel(-1);
+        free_offscreen();
+    }
 }
 
 int32_t ag_fill_rect(int64_t id, float x, float y, float width, float height,

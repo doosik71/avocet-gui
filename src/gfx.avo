@@ -412,3 +412,31 @@ pub fn present(id: window.WindowId, scene: Scene) -> Result<(), error.GuiError> 
         native.ag_end_frame(id.value)
     }, "present frame")
 }
+
+/// Rasterizes an opaque scene into an owned image without opening a window.
+pub fn render_image(scene: Scene, width: i64, height: i64) -> Result<image.Image, error.GuiError> {
+    if width <= 0 or height <= 0 or width > 32767 or height > 32767 or width * height > 67108864 {
+        return Err(native_status.failure(native.AG_INVALID, "render image"))
+    }
+    let size = width * height * 4
+    let mut pixels: [u8] = []
+    let mut index: i64 = 0
+    while index < size {
+        pixels.push(0)
+        index += 1
+    }
+    native_status.checked(ffi {
+        native.ag_begin_offscreen(i32(width), i32(height))
+    }, "begin offscreen frame")?
+    defer ffi {
+        native.ag_cancel_offscreen()
+    }
+    let target = window.WindowId { value: -1 }
+    for command in scene.commands {
+        present_command(target, command)?
+    }
+    native_status.checked(ffi {
+        native.ag_end_offscreen(pixels, size)
+    }, "read offscreen frame")?
+    return image.from_rgba(width, height, pixels)
+}

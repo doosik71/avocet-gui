@@ -194,11 +194,6 @@ pub fn main() -> i32 {
     println("Keys: 1 vectors, 2 shadow, 3 text, 4 images, Esc closes")
     println("Waiting for window events; close the window or press Esc to exit")
     let result = event.run<Showcase>(app)
-    println("Event loop ended. Press Enter in this terminal to close the window.")
-    match std.io.read_line() {
-        Ok(_) => {}
-        Err(e) => std.io.eprintln("terminal input failed: {e.message}")
-    }
     let closed = window.close(id)
     match (result, closed) {
         (Ok(_), Ok(_)) => return 0

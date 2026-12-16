@@ -1,0 +1,256 @@
+use gui
+use gui.cmd
+use gui.error
+use gui.event
+use gui.geom
+use gui.gfx
+use gui.image
+use gui.layout
+use gui.style
+use gui.testing
+use gui.text
+use gui.ui
+use gui.window
+
+struct Counter {
+    count: i64 = 0
+    fast: bool = false
+    dark: bool = false
+}
+
+enum Message {
+    Add(i64)
+    Reset
+    Faster(bool)
+    Dark(bool)
+}
+
+fn update(state: Counter, message: Message) -> (Counter, cmd.Cmd<Message>) {
+    let mut next = state
+    match message {
+        Message.Add(direction) => {
+            let step: i64 = if state.fast {
+                5
+            } else {
+                1
+            }
+            next.count += direction * step
+            if next.count < 0 {
+                next.count = 0
+            }
+            if next.count > 100 {
+                next.count = 100
+            }
+        }
+        Message.Reset => {
+            next.count = 0
+        }
+        Message.Faster(enabled) => {
+            next.fast = enabled
+        }
+        Message.Dark(enabled) => {
+            next.dark = enabled
+            let mode = if enabled {
+                style.ThemeMode.Dark
+            } else {
+                style.ThemeMode.Light
+            }
+            return (next, cmd.set_theme_mode<Message>(mode))
+        }
+    }
+    return (next, cmd.empty<Message>())
+}
+
+fn view(state: Counter) -> ui.Node<Message> {
+    let header = ui.row<Message>([ui.text<Message>("Counter", ui.Text { width: layout.Length.Fill(1.0), size: 26.0 }), ui.button<Message>(if state.dark {
+        "Light mode"
+    } else {
+        "Dark mode"
+    }, Message.Dark(not state.dark), ui.Button { key: Some("theme"), variant: ui.Variant.Ghost })], ui.Row { gap: 12.0, align: layout.Align.Center })
+
+    let controls = ui.grid<Message>([ui.button<Message>("Decrease", Message.Add(-1), ui.Button { key: Some("decrease"), enabled: state.count > 0, variant: ui.Variant.Neutral }), ui.button<Message>("Increase", Message.Add(1), ui.Button { key: Some("increase"), enabled: state.count < 100 }), ui.button<Message>("Reset", Message.Reset, ui.Button { key: Some("reset"), variant: ui.Variant.Ghost })], [layout.Track.Fraction(1.0), layout.Track.Fraction(1.0), layout.Track.Auto], ui.Grid { column_gap: 8.0 })
+
+    let body = ui.card<Message>(ui.column<Message>([ui.text<Message>("{state.count}", ui.Text { key: Some("count"), size: 44.0 }), ui.progress<Message>(f32(state.count) / 100.0), controls, ui.button<Message>(if state.fast {
+        "Count by one"
+    } else {
+        "Count by five"
+    }, Message.Faster(not state.fast), ui.Button { key: Some("fast"), variant: ui.Variant.Neutral })], ui.Column { gap: 14.0, align: layout.Align.Stretch }), ui.Card { padding: geom.uniform_insets(18.0) })
+
+    return ui.column<Message>([header, body], ui.Column { padding: geom.uniform_insets(22.0), gap: 18.0, align: layout.Align.Stretch })
+}
+
+fn mounted(state: Counter) -> Result<gui.Runtime<Message>, error.GuiError> {
+    return gui.mount_view<Message>(view(state), geom.Size { w: 470.0, h: 340.0 }, style.ThemeMode.Light)
+}
+
+fn deliver(state: mut Counter, runtime: mut gui.Runtime<Message>, messages: [Message]) -> Result<(), error.GuiError> {
+    for message in messages {
+        let (next, command) = update(state, message)
+        state = next
+        gui.update_view<Message>(runtime, view(next), command)?
+    }
+    return Ok(())
+}
+
+struct Demo {
+    id: window.WindowId
+    state: Counter
+    runtime: gui.Runtime<Message>
+}
+
+impl event.Handler for Demo {
+    fn handle(self, current: event.Event) -> Result<event.RunControl<Demo>, error.GuiError> {
+        let mut runtime = self.runtime
+        let mut state = self.state
+        let reaction = gui.handle_view_event<Message>(runtime, self.id, current)?
+        if reaction.exit {
+            return Ok(event.RunControl.Exit(self))
+        }
+        deliver(state, runtime, reaction.messages)?
+        if reaction.redraw or reaction.messages.len > 0 {
+            gfx.present(self.id, runtime.frame.scene)?
+            let pending = gui.frame_messages<Message>(runtime)
+            if pending.len > 0 {
+                deliver(state, runtime, pending)?
+                window.request_redraw(self.id)?
+            }
+        }
+        return Ok(event.RunControl.Continue(Demo { id: self.id, state: state, runtime: runtime }))
+    }
+}
+
+fn run() -> Result<(), error.GuiError> {
+    let initial = Counter {}
+    let runtime = mounted(initial)?
+    let options = window.WindowOptions { title: "Avocet Counter", width: 470.0, height: 340.0, min_size: Some(geom.Size { w: 360.0, h: 300.0 }) }
+    let id = window.open(options)?
+    let result = event.run<Demo>(Demo { id: id, state: initial, runtime: runtime })
+    let closed = window.close(id)
+    result?
+    return closed
+}
+
+fn layout_tile(key: str) -> ui.Node<Message> {
+    return ui.spacer<Message>(ui.Spacer { key: Some(key), width: layout.Length.Pixels(60.0), height: layout.Length.Pixels(20.0) })
+}
+
+fn check_layouts() -> Result<(), error.GuiError> {
+    let size = geom.Size { w: 100.0, h: 60.0 }
+    let tiles = [layout_tile("first"), layout_tile("second")]
+
+    let stack = ui.stack<Message>(tiles, ui.Stack { horizontal: layout.Align.Center, vertical: layout.Align.Center })
+    let stack_frame = gui.mount_view<Message>(stack, size)?
+    let center = testing.find_view<Message>(stack_frame, "second") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "missing stack tile" })
+    assert center.bounds.x == 20.0 and center.bounds.y == 20.0
+
+    let wrapped = ui.wrap<Message>(tiles, ui.Wrap { gap: 8.0, line_gap: 4.0 })
+    let wrap_frame = gui.mount_view<Message>(wrapped, size)?
+    let second = testing.find_view<Message>(wrap_frame, "second") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "missing wrapped tile" })
+    assert second.bounds.x == 0.0 and second.bounds.y == 24.0
+
+    let column = ui.column<Message>(tiles, ui.Column { gap: 6.0 })
+    let scroll = ui.scroll<Message>(column, ui.Scroll { key: Some("viewport") })
+    let viewport = geom.Size { w: 100.0, h: 24.0 }
+    let scroll_frame = gui.mount_view<Message>(scroll, viewport)?
+    assert testing.find_view<Message>(scroll_frame, "second") == none
+    let offsets = [ui.ScrollOffset { target: "key:viewport", value: 22.0 }]
+    let scrolled = ui.compose<Message>(scroll, viewport, style.light(), none, offsets)?
+    let visible = ui.find_key<Message>(scrolled, "second") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "missing scrolled tile" })
+    assert visible.bounds.y == 4.0
+    return Ok(())
+}
+
+fn many_labels(changed: i64) -> ui.Node<Message> {
+    let mut labels: [ui.Node<Message>] = []
+    let mut index: i64 = 0
+    while index < 1000 {
+        let content = if index == changed {
+            "Changed row {index}"
+        } else {
+            "Row {index}"
+        }
+        labels.push(ui.text<Message>(content, ui.Text { key: Some("row-{index}") }))
+        index += 1
+    }
+    return ui.scroll<Message>(ui.column<Message>(labels, ui.Column { gap: 1.0 }))
+}
+
+fn check_measurement_cache() -> Result<(), error.GuiError> {
+    let mut runtime = gui.mount_view<Message>(many_labels(-1), geom.Size { w: 320.0, h: 150.0 })?
+    assert runtime.frame.text_measurements == 1000
+    gui.update_view<Message>(runtime, many_labels(2), cmd.empty<Message>())?
+    assert runtime.frame.text_measurements == 1
+    let changed = testing.find_view<Message>(runtime, "row-2") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "missing changed row" })
+    assert changed.label == Some("Changed row 2")
+    return Ok(())
+}
+
+fn check_default_font() -> Result<(), error.GuiError> {
+    let windows_dir = std.env.var("WINDIR") ?? return Ok(())
+    let font_path = "{windows_dir}/Fonts/segoeui.ttf"
+    if not std.fs.is_file(font_path) {
+        return Ok(())
+    }
+    let font = text.load_font(font_path)?
+    let spans = [text.Span { content: "Counter", style: text.TextStyle { font: Some(font) } }]
+    let size = geom.Size { w: 160.0, h: 48.0 }
+    let reference = gui.mount_view<Message>(ui.rich_text<Message>(spans), size, style.ThemeMode.Light)?
+    let actual = gui.mount_view<Message>(ui.text<Message>("Counter"), size, style.ThemeMode.Light)?
+    let expected = testing.render_view<Message>(reference)?
+    if not testing.snapshot_view<Message>(actual, expected)? {
+        return Err(error.GuiError { kind: error.ErrorKind.Render, message: "Windows default text does not match Segoe UI" })
+    }
+    return Ok(())
+}
+
+fn smoke() -> Result<(), error.GuiError> {
+    check_default_font()?
+    check_layouts()?
+    check_measurement_cache()?
+    let mut state = Counter {}
+    let mut runtime = mounted(state)?
+    let increase = testing.find_view<Message>(runtime, "increase") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "missing Increase button" })
+    let decrease = testing.find_view<Message>(runtime, "decrease") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "missing Decrease button" })
+    assert increase.bounds.x > decrease.bounds.x and not decrease.enabled
+    let light = testing.render_view<Message>(runtime)?
+    assert image.width(light) == 470 and image.height(light) == 340
+    assert testing.snapshot_view<Message>(runtime, light)?
+    let fast = testing.click_view<Message>(runtime, "fast")?
+    deliver(state, runtime, fast)?
+    let increment = testing.click_view<Message>(runtime, "increase")?
+    deliver(state, runtime, increment)?
+    assert state.count == 5
+    let count = testing.find_view<Message>(runtime, "count") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "missing count" })
+    assert count.label == Some("5")
+    let updated_light = testing.render_view<Message>(runtime)?
+    let theme = testing.click_view<Message>(runtime, "theme")?
+    deliver(state, runtime, theme)?
+    let dark = testing.render_view<Message>(runtime)?
+    assert not testing.snapshot_view<Message>(runtime, updated_light)?
+    assert image.rgba(dark)[0] < image.rgba(updated_light)[0]
+    let reset = testing.click_view<Message>(runtime, "reset")?
+    deliver(state, runtime, reset)?
+    assert state.count == 0
+    return Ok(())
+}
+
+pub fn main() -> i32 {
+    let smoke_test = std.env.args().contains("--smoke")
+    let result = if smoke_test {
+        smoke()
+    } else {
+        run()
+    }
+    match result {
+        Ok(_) => {
+            if smoke_test {
+                println("M4 counter smoke test passed")
+            }
+            return 0
+        }
+        Err(e) => {
+            std.io.eprintln(e.message)
+            return 1
+        }
+    }
+}

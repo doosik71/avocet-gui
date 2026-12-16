@@ -1,8 +1,10 @@
 use error
 use event
 use geom
+use gfx
 use image
 use lib as gui
+use ui
 
 /// A mounted application driven without creating an OS window.
 pub struct Harness<S, M> {
@@ -40,3 +42,44 @@ pub extern fn render<S, M>(harness: mut Harness<S, M>) -> Result<image.Image, er
 
 /// Compares a CPU render with a reference image. Tolerance bounds each normalized channel difference.
 pub extern fn snapshot<S, M>(harness: mut Harness<S, M>, expected: image.Image, tolerance: f32 = 0.0) -> Result<bool, error.GuiError>
+
+/// Clicks an enabled widget in a mounted declarative view without a window.
+pub fn click_view<M>(runtime: mut gui.Runtime<M>, key: str) -> Result<[M], error.GuiError> {
+    let input = ui.click_key<M>(runtime.frame, key) ?? return Err(error.GuiError { kind: error.ErrorKind.InvalidArgument, message: "click: no enabled widget for key '{key}'" })
+    let reaction = gui.activate_view<M>(runtime, input)?
+    return Ok(reaction.messages)
+}
+
+/// Looks up a visible widget in a mounted declarative view.
+pub fn find_view<M>(runtime: gui.Runtime<M>, key: str) -> NodeInfo? {
+    let found = ui.find_key<M>(runtime.frame, key) ?? return none
+    return Some(NodeInfo { key: key, bounds: found.bounds, label: found.label, enabled: found.enabled })
+}
+
+/// Renders the mounted view with the same CPU draw commands used for a window.
+pub fn render_view<M>(runtime: gui.Runtime<M>) -> Result<image.Image, error.GuiError> {
+    return gfx.render_image(runtime.frame.scene, i64(runtime.size.w + 0.5), i64(runtime.size.h + 0.5))
+}
+
+/// Compares the rendered view with an expected image using normalized channel tolerance.
+pub fn snapshot_view<M>(runtime: gui.Runtime<M>, expected: image.Image, tolerance: f32 = 0.0) -> Result<bool, error.GuiError> {
+    if not (tolerance >= 0.0 and tolerance <= 1.0) {
+        return Err(error.GuiError { kind: error.ErrorKind.InvalidArgument, message: "snapshot: tolerance must be in 0..1" })
+    }
+    let actual = render_view<M>(runtime)?
+    if image.width(actual) != image.width(expected) or image.height(actual) != image.height(expected) {
+        return Ok(false)
+    }
+    let left = image.rgba(actual)
+    let right = image.rgba(expected)
+    let threshold = tolerance * 255.0
+    let mut index: i64 = 0
+    while index < i64(left.len) {
+        let difference = f32(left[index]) - f32(right[index])
+        if difference > threshold or difference < 0.0 - threshold {
+            return Ok(false)
+        }
+        index += 1
+    }
+    return Ok(true)
+}

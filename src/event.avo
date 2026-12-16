@@ -461,6 +461,7 @@ fn decode_event(item: native.ag_event) -> Result<Event?, error.GuiError> {
         10 => Event.Pointer(PointerEvent { window: id, id: 0, device: PointerDevice.Mouse, action: pointer_action(item.action), position: position, button: button(item.code), modifiers: modifiers })
         11 => Event.Scroll(ScrollEvent { window: id, position: position, delta: geom.Point { x: item.dx, y: item.dy }, modifiers: modifiers })
         12 => Event.Key(KeyEvent { window: id, key: key(item.code, item.raw_key), action: key_action(item.action), modifiers: modifiers })
+        13 => Event.ThemeChanged
         _ => {
             return Err(native_status.failure(native.AG_IO, "decode event"))
         }

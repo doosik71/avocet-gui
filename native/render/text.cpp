@@ -160,19 +160,24 @@ std::vector<std::string> font_paths(const Span &span, const std::vector<uint32_t
     (void)text;
     wchar_t directory[MAX_PATH + 1]{};
     if (!GetWindowsDirectoryW(directory, MAX_PATH)) return {};
-    std::filesystem::path fonts = std::filesystem::path(directory) / L"Fonts";
+    const std::filesystem::path fonts = std::filesystem::path(directory) / L"Fonts";
     std::vector<std::string> paths;
+    const auto append = [&paths](const std::filesystem::path &path) {
+        const auto utf8 = path.u8string();
+        paths.emplace_back(reinterpret_cast<const char *>(utf8.data()), utf8.size());
+    };
+    // A specialty font can cover all requested characters and win a directory-order scan.
+    if (span.family.empty() || span.family == "Segoe UI" || span.family == "system-ui" ||
+        span.family == "sans" || span.family == "sans-serif") {
+        append(fonts / L"segoeui.ttf");
+        append(fonts / L"arial.ttf");
+    }
     std::error_code ec;
     for (const auto &entry : std::filesystem::directory_iterator(fonts, ec)) {
         if (ec || !entry.is_regular_file(ec)) continue;
         const auto ext = entry.path().extension().wstring();
         if (ext != L".ttf" && ext != L".otf" && ext != L".ttc") continue;
-        const auto utf8 = entry.path().u8string();
-        paths.emplace_back(reinterpret_cast<const char *>(utf8.data()), utf8.size());
-    }
-    if (span.family == "Segoe UI") {
-        auto seg = (fonts / L"segoeui.ttf").u8string();
-        paths.insert(paths.begin(), std::string(reinterpret_cast<const char *>(seg.data()), seg.size()));
+        append(entry.path());
     }
     return paths;
 }

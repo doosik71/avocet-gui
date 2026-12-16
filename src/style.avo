@@ -1,4 +1,5 @@
 use color
+use c "avogui.h" as native
 
 /// Selects a built-in palette or tracks the operating-system appearance.
 pub enum ThemeMode {
@@ -36,10 +37,23 @@ pub struct Theme {
 }
 
 /// Returns the built-in light theme.
-pub extern fn light() -> Theme
+pub fn light() -> Theme {
+    return Theme {}
+}
 
 /// Returns the built-in dark theme.
-pub extern fn dark() -> Theme
+pub fn dark() -> Theme {
+    return Theme { palette: Palette { background: color.hex(0x151B25), surface: color.hex(0x222D3C), text: color.hex(0xF1F4F8), muted_text: color.hex(0xAFBCCB), border: color.hex(0x45546A), accent: color.hex(0x80B3FB), accent_text: color.hex(0x111D32), danger: color.hex(0xFA8D93), focus: color.hex(0xA3C9FF) } }
+}
 
 /// Returns the theme matching the current OS appearance.
-pub extern fn system() -> Theme
+pub fn system() -> Theme {
+    let dark_mode = ffi {
+        native.ag_system_dark()
+    }
+    return if dark_mode != 0 {
+        dark()
+    } else {
+        light()
+    }
+}

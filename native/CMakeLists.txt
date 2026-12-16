@@ -39,7 +39,7 @@ if(WIN32)
     find_package(Freetype REQUIRED)
     find_package(harfbuzz CONFIG REQUIRED)
     target_sources(avogui PRIVATE win32/window.c)
-    target_link_libraries(avogui PRIVATE user32 gdi32 Freetype::Freetype harfbuzz::harfbuzz blend2d::blend2d lunasvg::lunasvg)
+    target_link_libraries(avogui PRIVATE user32 gdi32 advapi32 Freetype::Freetype harfbuzz::harfbuzz blend2d::blend2d lunasvg::lunasvg)
     set_target_properties(avogui PROPERTIES PREFIX "" WINDOWS_EXPORT_ALL_SYMBOLS ON)
 
     add_executable(avogui_event_run_test EXCLUDE_FROM_ALL tests/win32_event_run.c)
