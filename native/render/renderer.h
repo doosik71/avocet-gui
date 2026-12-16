@@ -1,6 +1,7 @@
 #ifndef AVOGUI_RENDERER_H
 #define AVOGUI_RENDERER_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -39,6 +40,8 @@ int32_t ag_renderer_draw_image(int64_t window, int64_t image_width, int64_t imag
                                float x, float y, float width, float height);
 int32_t ag_renderer_end(int64_t window);
 int32_t ag_renderer_cancel(int64_t window);
+int32_t ag_image_encode_png(int64_t width, int64_t height, const uint8_t *rgba,
+                            int64_t byte_count, uint8_t **png_out, size_t *png_size_out);
 
 #ifdef __cplusplus
 }

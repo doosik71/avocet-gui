@@ -401,6 +401,115 @@ fn key(code: i32, raw: i32) -> Key {
     }
 }
 
+/// Compares logical keys, including the raw code for unknown keys.
+pub fn same_key(left: Key, right: Key) -> bool {
+    match (left, right) {
+        (Key.Unknown(a), Key.Unknown(b)) => return a == b
+        _ => return key_number(left) == key_number(right)
+    }
+}
+
+fn key_number(input: Key) -> i64 {
+    return match input {
+        Key.A => 1
+        Key.B => 2
+        Key.C => 3
+        Key.D => 4
+        Key.E => 5
+        Key.F => 6
+        Key.G => 7
+        Key.H => 8
+        Key.I => 9
+        Key.J => 10
+        Key.K => 11
+        Key.L => 12
+        Key.M => 13
+        Key.N => 14
+        Key.O => 15
+        Key.P => 16
+        Key.Q => 17
+        Key.R => 18
+        Key.S => 19
+        Key.T => 20
+        Key.U => 21
+        Key.V => 22
+        Key.W => 23
+        Key.X => 24
+        Key.Y => 25
+        Key.Z => 26
+        Key.Digit0 => 27
+        Key.Digit1 => 28
+        Key.Digit2 => 29
+        Key.Digit3 => 30
+        Key.Digit4 => 31
+        Key.Digit5 => 32
+        Key.Digit6 => 33
+        Key.Digit7 => 34
+        Key.Digit8 => 35
+        Key.Digit9 => 36
+        Key.F1 => 37
+        Key.F2 => 38
+        Key.F3 => 39
+        Key.F4 => 40
+        Key.F5 => 41
+        Key.F6 => 42
+        Key.F7 => 43
+        Key.F8 => 44
+        Key.F9 => 45
+        Key.F10 => 46
+        Key.F11 => 47
+        Key.F12 => 48
+        Key.F13 => 49
+        Key.F14 => 50
+        Key.F15 => 51
+        Key.F16 => 52
+        Key.F17 => 53
+        Key.F18 => 54
+        Key.F19 => 55
+        Key.F20 => 56
+        Key.F21 => 57
+        Key.F22 => 58
+        Key.F23 => 59
+        Key.F24 => 60
+        Key.ArrowUp => 61
+        Key.ArrowDown => 62
+        Key.ArrowLeft => 63
+        Key.ArrowRight => 64
+        Key.Home => 65
+        Key.End => 66
+        Key.PageUp => 67
+        Key.PageDown => 68
+        Key.Backspace => 69
+        Key.Delete => 70
+        Key.Insert => 71
+        Key.Tab => 72
+        Key.Enter => 73
+        Key.Escape => 74
+        Key.Space => 75
+        Key.Minus => 76
+        Key.Equal => 77
+        Key.LeftBracket => 78
+        Key.RightBracket => 79
+        Key.Backslash => 80
+        Key.Semicolon => 81
+        Key.Quote => 82
+        Key.Comma => 83
+        Key.Period => 84
+        Key.Slash => 85
+        Key.Backtick => 86
+        Key.Shift => 87
+        Key.Control => 88
+        Key.Alt => 89
+        Key.Super => 90
+        Key.CapsLock => 91
+        Key.NumLock => 92
+        Key.ScrollLock => 93
+        Key.PrintScreen => 94
+        Key.Pause => 95
+        Key.Unknown(_) => 0
+    }
+}
+
 fn button(code: i32) -> PointerButton? {
     return match code {
         0 => none
@@ -438,6 +547,24 @@ fn next_event(timeout: i64) -> Result<Event?, error.GuiError> {
     })
 }
 
+fn payload_text(offset: i64) -> str? {
+    let raw = ffi {
+        native.ag_event_data(offset)
+    } ?? return none
+    return Some(ffi.c_str_view(raw).to_owned())
+}
+
+fn dropped_paths(count: i32) -> [str] {
+    let mut paths: [str] = []
+    let mut offset = 0
+    while paths.len < i64(count) {
+        let path = payload_text(offset) ?? return paths
+        paths.push(path)
+        offset += path.len + 1
+    }
+    return paths
+}
+
 fn decode_event(item: native.ag_event) -> Result<Event?, error.GuiError> {
     if item.kind < 0 {
         return Err(native_status.failure(item.kind, "receive event"))
@@ -458,13 +585,47 @@ fn decode_event(item: native.ag_event) -> Result<Event?, error.GuiError> {
         7 => Event.Window(WindowEvent.Resized { window: id, size: geom.Size { w: item.x, h: item.y } })
         8 => Event.Window(WindowEvent.Moved { window: id, position: position })
         9 => Event.Window(WindowEvent.ScaleChanged { window: id, scale: item.x })
-        10 => Event.Pointer(PointerEvent { window: id, id: 0, device: PointerDevice.Mouse, action: pointer_action(item.action), position: position, button: button(item.code), modifiers: modifiers })
+        10 => {
+            let device = match i64(item.dy) {
+                1 => PointerDevice.Touch
+                2 => PointerDevice.Pen
+                _ => PointerDevice.Mouse
+            }
+            let pressure = if item.dy != 0.0 and item.dx >= 0.0 {
+                Some(item.dx)
+            } else {
+                none
+            }
+            Event.Pointer(PointerEvent { window: id, id: i64(item.raw_key), device: device, action: pointer_action(item.action), position: position, button: button(item.code), modifiers: modifiers, pressure: pressure })
+        }
         11 => Event.Scroll(ScrollEvent { window: id, position: position, delta: geom.Point { x: item.dx, y: item.dy }, modifiers: modifiers })
         12 => Event.Key(KeyEvent { window: id, key: key(item.code, item.raw_key), action: key_action(item.action), modifiers: modifiers })
         13 => Event.ThemeChanged
+        14 => Event.TextInput(TextEvent { window: id, text: payload_text(0) ?? "" })
+        15 => Event.Ime(ImeEvent.Start(id))
+        16 => {
+            let selection = if item.action >= 0 and item.code >= 0 {
+                Some(TextRange { start: i64(item.action), end: i64(item.code) })
+            } else {
+                none
+            }
+            Event.Ime(ImeEvent.Update(Composition { window: id, text: payload_text(0) ?? "", selection: selection }))
+        }
+        17 => Event.Ime(ImeEvent.Commit(TextEvent { window: id, text: payload_text(0) ?? "" }))
+        18 => Event.Ime(ImeEvent.Cancel(id))
+        19 => Event.FilesDropped(FilesDropped { window: id, position: position, paths: dropped_paths(item.code) })
+        20 => Event.Gesture(GestureEvent { window: id, position: position, scale: item.dx, rotation: item.dy })
         _ => {
             return Err(native_status.failure(native.AG_IO, "decode event"))
         }
     }
     return Ok(Some(decoded))
+}
+
+test "same_key distinguishes named keys and unknown raw codes" {
+    assert same_key(Key.L, Key.L)
+    assert not same_key(Key.L, Key.K)
+    assert same_key(Key.Unknown(42), Key.Unknown(42))
+    assert not same_key(Key.Unknown(42), Key.Unknown(43))
+    assert not same_key(Key.Unknown(0), Key.A)
 }

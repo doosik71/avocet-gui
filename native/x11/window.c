@@ -3,11 +3,14 @@
 #include <X11/XKBlib.h>
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
+#include <X11/cursorfont.h>
 #include <errno.h>
 #include <limits.h>
+#include <locale.h>
 #include <poll.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wchar.h>
 
 struct x_window {
     struct ag_window *owner;
@@ -15,13 +18,33 @@ struct x_window {
     Window handle;
     GC gc;
     XImage *image;
+    XIC input;
+    XIMStyle input_style;
+    XFontSet font_set;
+    Cursor cursor;
+    char *preedit;
+    size_t preedit_len;
+    int preedit_caret;
+    bool composing;
+    Window dnd_source;
+    bool dnd_has_uri;
+    float dnd_x, dnd_y;
     int x, y;
     bool pressed[256];
 };
 
 static Display *display;
+static XIM input_method;
 static int screen;
 static Atom protocols, delete_window, net_name, utf8, net_state, net_fullscreen, motif_hints;
+static Atom atom_clipboard, atom_targets, atom_text_utf8, atom_png, atom_clipboard_prop, atom_incr;
+static Atom atom_xdnd_aware, atom_xdnd_enter, atom_xdnd_position, atom_xdnd_status, atom_xdnd_leave;
+static Atom atom_xdnd_drop, atom_xdnd_finished, atom_xdnd_selection, atom_xdnd_type_list;
+static Atom atom_xdnd_action_copy, atom_uri_list, atom_dnd_prop;
+static Window clipboard_window;
+static uint8_t *owned_clipboard;
+static size_t owned_clipboard_size;
+static bool owned_clipboard_png;
 static struct x_window *windows;
 static bool detectable_repeat;
 
@@ -39,10 +62,229 @@ static bool connect_x11(void)
     net_state = XInternAtom(display, "_NET_WM_STATE", False);
     net_fullscreen = XInternAtom(display, "_NET_WM_STATE_FULLSCREEN", False);
     motif_hints = XInternAtom(display, "_MOTIF_WM_HINTS", False);
+    atom_clipboard = XInternAtom(display, "CLIPBOARD", False);
+    atom_targets = XInternAtom(display, "TARGETS", False);
+    atom_text_utf8 = XInternAtom(display, "text/plain;charset=utf-8", False);
+    atom_png = XInternAtom(display, "image/png", False);
+    atom_clipboard_prop = XInternAtom(display, "AVOGUI_CLIPBOARD", False);
+    atom_incr = XInternAtom(display, "INCR", False);
+    atom_xdnd_aware = XInternAtom(display, "XdndAware", False);
+    atom_xdnd_enter = XInternAtom(display, "XdndEnter", False);
+    atom_xdnd_position = XInternAtom(display, "XdndPosition", False);
+    atom_xdnd_status = XInternAtom(display, "XdndStatus", False);
+    atom_xdnd_leave = XInternAtom(display, "XdndLeave", False);
+    atom_xdnd_drop = XInternAtom(display, "XdndDrop", False);
+    atom_xdnd_finished = XInternAtom(display, "XdndFinished", False);
+    atom_xdnd_selection = XInternAtom(display, "XdndSelection", False);
+    atom_xdnd_type_list = XInternAtom(display, "XdndTypeList", False);
+    atom_xdnd_action_copy = XInternAtom(display, "XdndActionCopy", False);
+    atom_uri_list = XInternAtom(display, "text/uri-list", False);
+    atom_dnd_prop = XInternAtom(display, "AVOGUI_DND", False);
+    clipboard_window = XCreateSimpleWindow(display, RootWindow(display, screen), 0, 0, 1, 1, 0, 0, 0);
+    XSelectInput(display, clipboard_window, PropertyChangeMask);
     Bool supported = False;
     XkbSetDetectableAutoRepeat(display, True, &supported);
     detectable_repeat = supported;
+    setlocale(LC_CTYPE, "");
+    XSetLocaleModifiers("");
+    input_method = XOpenIM(display, NULL, NULL, NULL);
+    if (!input_method) {
+        XSetLocaleModifiers("@im=none");
+        input_method = XOpenIM(display, NULL, NULL, NULL);
+    }
     return true;
+}
+
+static size_t utf8_byte_offset(const char *text, size_t length, int char_index)
+{
+    if (!text || char_index <= 0) return 0;
+    size_t pos = 0;
+    int chars = 0;
+    while (pos < length && chars < char_index) {
+        unsigned char c = (unsigned char)text[pos];
+        size_t step = c < 0x80 ? 1 : (c < 0xE0 ? 2 : (c < 0xF0 ? 3 : 4));
+        if (pos + step > length) step = length - pos;
+        pos += step;
+        ++chars;
+    }
+    return pos;
+}
+
+static int utf8_char_count(const char *text, size_t length)
+{
+    int chars = 0;
+    size_t pos = 0;
+    while (pos < length) {
+        unsigned char c = (unsigned char)text[pos];
+        size_t step = c < 0x80 ? 1 : (c < 0xE0 ? 2 : (c < 0xF0 ? 3 : 4));
+        if (pos + step > length) step = length - pos;
+        pos += step;
+        ++chars;
+    }
+    return chars;
+}
+
+static void emit_x11_preedit(struct x_window *x)
+{
+    size_t caret_byte = utf8_byte_offset(x->preedit, x->preedit_len, x->preedit_caret);
+    int32_t offset = caret_byte > (size_t)INT32_MAX ? INT32_MAX : (int32_t)caret_byte;
+    ag_payload((struct ag_event){ .window = x->owner->id, .kind = AG_IME_UPDATE,
+        .action = offset, .code = offset }, x->preedit ? x->preedit : "", x->preedit_len);
+}
+
+static int xim_preedit_start(XIC ic, XPointer client_data, XPointer call_data)
+{
+    (void)ic; (void)call_data;
+    struct x_window *x = (struct x_window *)client_data;
+    free(x->preedit);
+    x->preedit = NULL;
+    x->preedit_len = 0;
+    x->preedit_caret = 0;
+    x->composing = true;
+    ag_emit(x->owner, AG_IME_START, 0, 0);
+    return -1;
+}
+
+static void xim_preedit_done(XIC ic, XPointer client_data, XPointer call_data)
+{
+    (void)ic; (void)call_data;
+    struct x_window *x = (struct x_window *)client_data;
+    free(x->preedit);
+    x->preedit = NULL;
+    x->preedit_len = 0;
+    x->preedit_caret = 0;
+    if (x->composing) ag_emit(x->owner, AG_IME_CANCEL, 0, 0);
+    x->composing = false;
+}
+
+static void xim_preedit_draw(XIC ic, XPointer client_data, XPointer call_data)
+{
+    (void)ic;
+    struct x_window *x = (struct x_window *)client_data;
+    XIMPreeditDrawCallbackStruct *draw = (XIMPreeditDrawCallbackStruct *)call_data;
+    if (!draw) return;
+    if (!x->composing) {
+        x->composing = true;
+        ag_emit(x->owner, AG_IME_START, 0, 0);
+    }
+    char *insert = NULL;
+    size_t insert_len = 0;
+    if (draw->text && draw->text->length > 0) {
+        if (draw->text->encoding_is_wchar && draw->text->string.wide_char) {
+            size_t cap = (size_t)draw->text->length * MB_CUR_MAX + 1;
+            insert = malloc(cap);
+            if (insert) {
+                mbstate_t st;
+                memset(&st, 0, sizeof st);
+                for (unsigned short i = 0; i < draw->text->length; ++i) {
+                    char tmp[16];
+                    size_t n = wcrtomb(tmp, draw->text->string.wide_char[i], &st);
+                    if (n == (size_t)-1) continue;
+                    if (insert_len + n < cap) {
+                        memcpy(insert + insert_len, tmp, n);
+                        insert_len += n;
+                    }
+                }
+                insert[insert_len] = '\0';
+            }
+        } else if (!draw->text->encoding_is_wchar && draw->text->string.multi_byte) {
+            insert_len = strlen(draw->text->string.multi_byte);
+            insert = malloc(insert_len + 1);
+            if (insert) memcpy(insert, draw->text->string.multi_byte, insert_len + 1);
+        }
+    }
+    size_t first = utf8_byte_offset(x->preedit, x->preedit_len, draw->chg_first);
+    size_t last = utf8_byte_offset(x->preedit, x->preedit_len, draw->chg_first + draw->chg_length);
+    size_t tail_len = x->preedit_len > last ? x->preedit_len - last : 0;
+    size_t next_len = first + insert_len + tail_len;
+    char *next = malloc(next_len + 1);
+    if (next) {
+        if (first && x->preedit) memcpy(next, x->preedit, first);
+        if (insert_len && insert) memcpy(next + first, insert, insert_len);
+        if (tail_len && x->preedit) memcpy(next + first + insert_len, x->preedit + last, tail_len);
+        next[next_len] = '\0';
+        free(x->preedit);
+        x->preedit = next;
+        x->preedit_len = next_len;
+    }
+    free(insert);
+    x->preedit_caret = draw->caret;
+    emit_x11_preedit(x);
+}
+
+static void xim_preedit_caret(XIC ic, XPointer client_data, XPointer call_data)
+{
+    (void)ic;
+    struct x_window *x = (struct x_window *)client_data;
+    XIMPreeditCaretCallbackStruct *caret = (XIMPreeditCaretCallbackStruct *)call_data;
+    if (!caret) return;
+    int count = utf8_char_count(x->preedit, x->preedit_len);
+    switch (caret->direction) {
+    case XIMAbsolutePosition: x->preedit_caret = caret->position; break;
+    case XIMForwardChar: x->preedit_caret += 1; break;
+    case XIMBackwardChar: x->preedit_caret -= 1; break;
+    case XIMLineStart: x->preedit_caret = 0; break;
+    case XIMLineEnd: x->preedit_caret = count; break;
+    default: break;
+    }
+    if (x->preedit_caret < 0) x->preedit_caret = 0;
+    if (x->preedit_caret > count) x->preedit_caret = count;
+    caret->position = x->preedit_caret;
+    if (x->composing) emit_x11_preedit(x);
+}
+
+static long open_input(struct x_window *x)
+{
+    if (!input_method) return 0;
+    XIMStyles *styles = NULL;
+    if (XGetIMValues(input_method, XNQueryInputStyle, &styles, NULL) || !styles) return 0;
+    bool callbacks = false, positioned = false;
+    for (unsigned i = 0; i < styles->count_styles; ++i) {
+        if (styles->supported_styles[i] == (XIMPreeditCallbacks | XIMStatusNothing)) callbacks = true;
+        if (styles->supported_styles[i] == (XIMPreeditPosition | XIMStatusNothing)) positioned = true;
+    }
+    XFree(styles);
+    if (callbacks) {
+        XIMCallback start = { (XPointer)x, (XIMProc)xim_preedit_start };
+        XIMCallback done = { (XPointer)x, (XIMProc)xim_preedit_done };
+        XIMCallback draw = { (XPointer)x, (XIMProc)xim_preedit_draw };
+        XIMCallback caret = { (XPointer)x, (XIMProc)xim_preedit_caret };
+        XVaNestedList attr = XVaCreateNestedList(0, XNPreeditStartCallback, &start,
+            XNPreeditDoneCallback, &done, XNPreeditDrawCallback, &draw,
+            XNPreeditCaretCallback, &caret, NULL);
+        if (attr) {
+            x->input_style = XIMPreeditCallbacks | XIMStatusNothing;
+            x->input = XCreateIC(input_method, XNInputStyle, x->input_style, XNClientWindow, x->handle,
+                                 XNFocusWindow, x->handle, XNPreeditAttributes, attr, NULL);
+            XFree(attr);
+        }
+    }
+    if (!x->input && positioned) {
+        char **missing = NULL;
+        int missing_count = 0;
+        char *def_str = NULL;
+        x->font_set = XCreateFontSet(display, "-*-*-medium-r-normal--14-*-*-*-*-*-*-*,*",
+                                     &missing, &missing_count, &def_str);
+        if (missing) XFreeStringList(missing);
+        if (x->font_set) {
+            XPoint spot = { 0, 0 };
+            XVaNestedList attr = XVaCreateNestedList(0, XNSpotLocation, &spot, XNFontSet, x->font_set, NULL);
+            if (attr) {
+                x->input_style = XIMPreeditPosition | XIMStatusNothing;
+                x->input = XCreateIC(input_method, XNInputStyle, x->input_style, XNClientWindow, x->handle,
+                                     XNFocusWindow, x->handle, XNPreeditAttributes, attr, NULL);
+                XFree(attr);
+            }
+        }
+    }
+    if (!x->input) {
+        x->input_style = XIMPreeditNothing | XIMStatusNothing;
+        x->input = XCreateIC(input_method, XNInputStyle, x->input_style, XNClientWindow, x->handle,
+                             XNFocusWindow, x->handle, NULL);
+    }
+    long filter = 0;
+    if (x->input) XGetICValues(x->input, XNFilterEvents, &filter, NULL);
+    return filter;
 }
 
 static int title_x11(struct ag_window *w, const char *title)
@@ -98,10 +340,14 @@ static int open_x11(struct ag_window *w, const char *title)
         free(x);
         return AG_UNAVAILABLE;
     }
-    XSelectInput(display, x->handle, ExposureMask | StructureNotifyMask | FocusChangeMask |
+    long filter = open_input(x);
+    XSelectInput(display, x->handle, filter | ExposureMask | StructureNotifyMask | FocusChangeMask |
                  EnterWindowMask | LeaveWindowMask | PointerMotionMask | ButtonPressMask |
                  ButtonReleaseMask | KeyPressMask | KeyReleaseMask);
     XSetWMProtocols(display, x->handle, &delete_window, 1);
+    Atom xdnd_version = 5;
+    XChangeProperty(display, x->handle, atom_xdnd_aware, XA_ATOM, 32, PropModeReplace,
+                    (const unsigned char *)&xdnd_version, 1);
     size_hints(w, width, height);
     if (!w->decorations) {
         unsigned long hints[] = { 2, 0, 0, 0, 0 }; /* MWM_HINTS_DECORATIONS */
@@ -126,6 +372,10 @@ static int close_x11(struct ag_window *w)
     while (*link != x) link = &(*link)->next;
     *link = x->next;
     if (x->image) XDestroyImage(x->image);
+    if (x->input) XDestroyIC(x->input);
+    if (x->font_set) XFreeFontSet(display, x->font_set);
+    if (x->cursor) XFreeCursor(display, x->cursor);
+    free(x->preedit);
     XFreeGC(display, x->gc);
     if (x->handle) XDestroyWindow(display, x->handle);
     XFlush(display);
@@ -265,8 +515,177 @@ static void emit_key(struct x_window *x, XKeyEvent *key, int action)
              (int)raw, 0, 0, 0, 0);
 }
 
+static void emit_text(struct x_window *x, XKeyEvent *key)
+{
+    char buffer[64], *text = buffer;
+    Status status = XLookupChars;
+    int length = x->input ? Xutf8LookupString(x->input, key, buffer, sizeof buffer, NULL, &status)
+                          : XLookupString(key, buffer, sizeof buffer, NULL, NULL);
+    if (x->input && status == XBufferOverflow && length > 0) {
+        text = malloc((size_t)length);
+        if (!text) return;
+        length = Xutf8LookupString(x->input, key, text, length, NULL, &status);
+    }
+    if (length > 0 && (status == XLookupChars || status == XLookupBoth) &&
+        (unsigned char)text[0] >= 32 && (unsigned char)text[0] != 127 &&
+        (x->input || (unsigned char)text[0] < 128) && !(mods(key->state) & AG_SUPER)) {
+        int kind = x->composing ? AG_IME_COMMIT : AG_TEXT_INPUT;
+        if (x->composing) {
+            x->composing = false;
+            free(x->preedit);
+            x->preedit = NULL;
+            x->preedit_len = 0;
+            x->preedit_caret = 0;
+        }
+        ag_payload((struct ag_event){ .window = x->owner->id, .kind = kind }, text, (size_t)length);
+    }
+    if (text != buffer) free(text);
+}
+
+static void handle_selection_request(XSelectionRequestEvent *req)
+{
+    XEvent reply = { 0 };
+    reply.xselection.type = SelectionNotify;
+    reply.xselection.display = req->display;
+    reply.xselection.requestor = req->requestor;
+    reply.xselection.selection = req->selection;
+    reply.xselection.target = req->target;
+    reply.xselection.time = req->time;
+    reply.xselection.property = None;
+    Atom prop = req->property == None ? req->target : req->property;
+    if (req->selection == atom_clipboard && owned_clipboard) {
+        if (req->target == atom_targets) {
+            Atom targets[4];
+            int count = 0;
+            targets[count++] = atom_targets;
+            if (owned_clipboard_png) {
+                targets[count++] = atom_png;
+            } else {
+                targets[count++] = utf8;
+                targets[count++] = atom_text_utf8;
+                targets[count++] = XA_STRING;
+            }
+            XChangeProperty(display, req->requestor, prop, XA_ATOM, 32, PropModeReplace,
+                            (const unsigned char *)targets, count);
+            reply.xselection.property = prop;
+        } else if (owned_clipboard_png && req->target == atom_png) {
+            XChangeProperty(display, req->requestor, prop, atom_png, 8, PropModeReplace,
+                            owned_clipboard, (int)owned_clipboard_size);
+            reply.xselection.property = prop;
+        } else if (!owned_clipboard_png &&
+                   (req->target == utf8 || req->target == atom_text_utf8 || req->target == XA_STRING)) {
+            XChangeProperty(display, req->requestor, prop, req->target, 8, PropModeReplace,
+                            owned_clipboard, (int)owned_clipboard_size);
+            reply.xselection.property = prop;
+        }
+    }
+    XSendEvent(display, req->requestor, False, 0, &reply);
+    XFlush(display);
+}
+
+static bool window_has_uri_type(Window source, const long *data)
+{
+    for (int i = 2; i < 5; ++i) {
+        if ((Atom)data[i] == atom_uri_list) return true;
+    }
+    if (!(data[1] & 1)) return false;
+    Atom actual_type = None;
+    int actual_format = 0;
+    unsigned long count = 0, remaining = 0;
+    unsigned char *bytes = NULL;
+    if (XGetWindowProperty(display, source, atom_xdnd_type_list, 0, 1024, False, XA_ATOM,
+                           &actual_type, &actual_format, &count, &remaining, &bytes) != Success || !bytes)
+        return false;
+    bool found = false;
+    if (actual_format == 32) {
+        const Atom *atoms = (const Atom *)bytes;
+        for (unsigned long i = 0; i < count; ++i) {
+            if (atoms[i] == atom_uri_list) { found = true; break; }
+        }
+    }
+    XFree(bytes);
+    return found;
+}
+
+static void send_xdnd_status(struct x_window *x)
+{
+    if (!x->dnd_source) return;
+    XEvent reply = { 0 };
+    reply.xclient.type = ClientMessage;
+    reply.xclient.display = display;
+    reply.xclient.window = x->dnd_source;
+    reply.xclient.message_type = atom_xdnd_status;
+    reply.xclient.format = 32;
+    reply.xclient.data.l[0] = (long)x->handle;
+    reply.xclient.data.l[1] = x->dnd_has_uri ? 1 : 0;
+    reply.xclient.data.l[4] = x->dnd_has_uri ? (long)atom_xdnd_action_copy : None;
+    XSendEvent(display, x->dnd_source, False, NoEventMask, &reply);
+    XFlush(display);
+}
+
+static void send_xdnd_finished(struct x_window *x, bool accepted)
+{
+    if (!x->dnd_source) return;
+    XEvent reply = { 0 };
+    reply.xclient.type = ClientMessage;
+    reply.xclient.display = display;
+    reply.xclient.window = x->dnd_source;
+    reply.xclient.message_type = atom_xdnd_finished;
+    reply.xclient.format = 32;
+    reply.xclient.data.l[0] = (long)x->handle;
+    reply.xclient.data.l[1] = accepted ? 1 : 0;
+    reply.xclient.data.l[2] = accepted ? (long)atom_xdnd_action_copy : None;
+    XSendEvent(display, x->dnd_source, False, NoEventMask, &reply);
+    XFlush(display);
+    x->dnd_source = None;
+    x->dnd_has_uri = false;
+}
+
+static int read_window_property(Window win, Atom property, uint8_t **out_data, size_t *out_size)
+{
+    *out_data = NULL;
+    *out_size = 0;
+    Atom actual_type = None;
+    int actual_format = 0;
+    unsigned long count = 0, remaining = 0;
+    unsigned char *bytes = NULL;
+    if (XGetWindowProperty(display, win, property, 0, 16 * 1024 * 1024, True, AnyPropertyType,
+                           &actual_type, &actual_format, &count, &remaining, &bytes) != Success)
+        return AG_IO;
+    if (actual_type == atom_incr) {
+        if (bytes) XFree(bytes);
+        return AG_UNSUPPORTED;
+    }
+    if (!bytes || actual_format != 8) {
+        if (bytes) XFree(bytes);
+        return 0;
+    }
+    uint8_t *copy = malloc(count + 1);
+    if (!copy) {
+        XFree(bytes);
+        return AG_IO;
+    }
+    memcpy(copy, bytes, count);
+    copy[count] = '\0';
+    XFree(bytes);
+    *out_data = copy;
+    *out_size = (size_t)count;
+    return 1;
+}
+
 static void dispatch(XEvent *event)
 {
+    if (event->type == SelectionRequest) {
+        handle_selection_request(&event->xselectionrequest);
+        return;
+    }
+    if (event->type == SelectionClear && event->xselectionclear.selection == atom_clipboard) {
+        free(owned_clipboard);
+        owned_clipboard = NULL;
+        owned_clipboard_size = 0;
+        owned_clipboard_png = false;
+        return;
+    }
     struct x_window *x = windows;
     while (x && x->handle != event->xany.window) x = x->next;
     if (!x) return;
@@ -274,7 +693,51 @@ static void dispatch(XEvent *event)
     switch (event->type) {
     case ClientMessage:
         if (event->xclient.message_type == protocols && event->xclient.format == 32 &&
-            (Atom)event->xclient.data.l[0] == delete_window) ag_emit(w, AG_CLOSE_REQUESTED, 0, 0);
+            (Atom)event->xclient.data.l[0] == delete_window) {
+            ag_emit(w, AG_CLOSE_REQUESTED, 0, 0);
+        } else if (event->xclient.message_type == atom_xdnd_enter && event->xclient.format == 32) {
+            x->dnd_source = (Window)event->xclient.data.l[0];
+            x->dnd_has_uri = window_has_uri_type(x->dnd_source, event->xclient.data.l);
+        } else if (event->xclient.message_type == atom_xdnd_position && event->xclient.format == 32) {
+            x->dnd_source = (Window)event->xclient.data.l[0];
+            long packed = event->xclient.data.l[2];
+            int rx = (int)(packed >> 16), ry = (int)(packed & 0xFFFF);
+            int lx = 0, ly = 0;
+            Window child;
+            if (XTranslateCoordinates(display, RootWindow(display, screen), x->handle, rx, ry, &lx, &ly, &child)) {
+                x->dnd_x = (float)lx;
+                x->dnd_y = (float)ly;
+            }
+            send_xdnd_status(x);
+        } else if (event->xclient.message_type == atom_xdnd_leave) {
+            x->dnd_source = None;
+            x->dnd_has_uri = false;
+        } else if (event->xclient.message_type == atom_xdnd_drop && event->xclient.format == 32) {
+            x->dnd_source = (Window)event->xclient.data.l[0];
+            if (x->dnd_has_uri) {
+                Time stamp = (Time)event->xclient.data.l[2];
+                XConvertSelection(display, atom_xdnd_selection, atom_uri_list, atom_dnd_prop, x->handle,
+                                  stamp ? stamp : CurrentTime);
+                XFlush(display);
+            } else {
+                send_xdnd_finished(x, false);
+            }
+        }
+        break;
+    case SelectionNotify:
+        if (event->xselection.selection == atom_xdnd_selection) {
+            bool accepted = false;
+            if (event->xselection.property == atom_dnd_prop) {
+                uint8_t *bytes = NULL;
+                size_t len = 0;
+                if (read_window_property(x->handle, atom_dnd_prop, &bytes, &len) > 0 && bytes) {
+                    ag_linux_emit_uri_list(w, x->dnd_x, x->dnd_y, (const char *)bytes, len);
+                    free(bytes);
+                    accepted = true;
+                }
+            }
+            send_xdnd_finished(x, accepted);
+        }
         break;
     case DestroyNotify:
         x->handle = None;
@@ -302,6 +765,10 @@ static void dispatch(XEvent *event)
     case FocusIn:
     case FocusOut:
         if (event->xfocus.mode == NotifyGrab || event->xfocus.mode == NotifyUngrab) break;
+        if (x->input) {
+            if (event->type == FocusIn) XSetICFocus(x->input);
+            else XUnsetICFocus(x->input);
+        }
         if (event->type == FocusOut) memset(x->pressed, 0, sizeof x->pressed);
         ag_focus(w, event->type == FocusIn);
         break;
@@ -350,6 +817,7 @@ static void dispatch(XEvent *event)
                 next.xkey.keycode == raw && next.xkey.time == event->xkey.time) break;
         }
         emit_key(x, &event->xkey, down ? (x->pressed[raw] ? AG_KEY_REPEAT : AG_KEY_DOWN) : AG_KEY_UP);
+        if (down) emit_text(x, &event->xkey);
         x->pressed[raw] = down;
         break;
     }
@@ -363,7 +831,7 @@ static int pump_x11(int64_t timeout)
         while (XPending(display)) {
             XEvent event;
             XNextEvent(display, &event);
-            dispatch(&event);
+            if (!XFilterEvent(&event, None)) dispatch(&event);
             if (ag_events_pending()) return 0;
         }
         int64_t remaining = timeout < 0 ? -1 : timeout - (ag_linux_ms() - start);
@@ -376,7 +844,160 @@ static int pump_x11(int64_t timeout)
     }
 }
 
+static int cursor_x11(struct ag_window *w, int32_t shape)
+{
+    static const unsigned shapes[] = {
+        XC_left_ptr, XC_hand2, XC_xterm, XC_crosshair, XC_fleur, XC_sb_h_double_arrow,
+        XC_sb_v_double_arrow, XC_bottom_right_corner, XC_bottom_left_corner, XC_pirate, XC_watch
+    };
+    struct x_window *x = state(w);
+    if (!x->handle) return AG_CLOSED;
+    Cursor cursor;
+    if (shape == AG_CURSOR_HIDDEN) {
+        Pixmap pixel = XCreateBitmapFromData(display, x->handle, "\0", 1, 1);
+        if (!pixel) return AG_UNAVAILABLE;
+        XColor color = { 0 };
+        cursor = XCreatePixmapCursor(display, pixel, pixel, &color, &color, 0, 0);
+        XFreePixmap(display, pixel);
+    } else {
+        cursor = XCreateFontCursor(display, shapes[shape]);
+    }
+    if (!cursor) return AG_UNAVAILABLE;
+    XDefineCursor(display, x->handle, cursor);
+    if (x->cursor) XFreeCursor(display, x->cursor);
+    x->cursor = cursor;
+    XFlush(display);
+    return 0;
+}
+
+static int ime_area_x11(struct ag_window *w, float x, float y, float width, float height)
+{
+    struct x_window *window = state(w);
+    if (!window->input) return AG_UNSUPPORTED;
+    if (width == 0 && height == 0) {
+        char *discarded = Xutf8ResetIC(window->input);
+        if (discarded) XFree(discarded);
+        free(window->preedit);
+        window->preedit = NULL;
+        window->preedit_len = 0;
+        window->preedit_caret = 0;
+        window->composing = false;
+        return 0;
+    }
+    if (window->input_style & XIMPreeditCallbacks) return 0;
+    if (!(window->input_style & XIMPreeditPosition)) return AG_UNSUPPORTED;
+    float bottom = y + height;
+    XPoint spot = { (short)x, (short)(bottom > SHRT_MAX ? SHRT_MAX : bottom) };
+    XVaNestedList attr = XVaCreateNestedList(0, XNSpotLocation, &spot, NULL);
+    if (!attr) return AG_UNAVAILABLE;
+    char *failure = XSetICValues(window->input, XNPreeditAttributes, attr, NULL);
+    XFree(attr);
+    return failure ? AG_IO : 0;
+}
+
+static int read_x11_selection(Atom target, uint8_t **out_data, size_t *out_size)
+{
+    if (!clipboard_window) return AG_UNAVAILABLE;
+    XDeleteProperty(display, clipboard_window, atom_clipboard_prop);
+    XConvertSelection(display, atom_clipboard, target, atom_clipboard_prop, clipboard_window, CurrentTime);
+    XFlush(display);
+    int64_t deadline = ag_linux_ms() + 1000;
+    for (;;) {
+        XEvent ev;
+        if (XCheckTypedWindowEvent(display, clipboard_window, SelectionNotify, &ev)) {
+            if (ev.xselection.property == None) return 0;
+            return read_window_property(clipboard_window, ev.xselection.property, out_data, out_size);
+        }
+        if (XCheckTypedEvent(display, SelectionRequest, &ev)) {
+            handle_selection_request(&ev.xselectionrequest);
+            continue;
+        }
+        int64_t remaining = deadline - ag_linux_ms();
+        if (remaining <= 0) return AG_IO;
+        struct pollfd fd = { .fd = ConnectionNumber(display), .events = POLLIN };
+        int rc = poll(&fd, 1, (int)remaining);
+        if (rc < 0 && errno == EINTR) continue;
+        if (rc <= 0) return AG_IO;
+        XEventsQueued(display, QueuedAfterReading);
+    }
+}
+
+static int clipboard_read_text_x11(char **text_out)
+{
+    if (XGetSelectionOwner(display, atom_clipboard) == clipboard_window) {
+        if (!owned_clipboard || owned_clipboard_png) return 0;
+        char *copy = malloc(owned_clipboard_size + 1);
+        if (!copy) return AG_IO;
+        memcpy(copy, owned_clipboard, owned_clipboard_size);
+        copy[owned_clipboard_size] = '\0';
+        *text_out = copy;
+        return 1;
+    }
+    Atom targets[3] = { utf8, atom_text_utf8, XA_STRING };
+    for (int i = 0; i < 3; ++i) {
+        uint8_t *bytes = NULL;
+        size_t size = 0;
+        int rc = read_x11_selection(targets[i], &bytes, &size);
+        if (rc < 0) return rc;
+        if (rc > 0) {
+            *text_out = (char *)bytes;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int clipboard_write_text_x11(const char *text)
+{
+    if (!clipboard_window) return AG_UNAVAILABLE;
+    size_t length = strlen(text);
+    uint8_t *copy = malloc(length + 1);
+    if (!copy) return AG_IO;
+    memcpy(copy, text, length + 1);
+    free(owned_clipboard);
+    owned_clipboard = copy;
+    owned_clipboard_size = length;
+    owned_clipboard_png = false;
+    XSetSelectionOwner(display, atom_clipboard, clipboard_window, CurrentTime);
+    XFlush(display);
+    return XGetSelectionOwner(display, atom_clipboard) == clipboard_window ? 0 : AG_IO;
+}
+
+static int clipboard_read_png_x11(uint8_t **png_out, size_t *size_out)
+{
+    if (XGetSelectionOwner(display, atom_clipboard) == clipboard_window) {
+        if (!owned_clipboard || !owned_clipboard_png) return 0;
+        uint8_t *copy = malloc(owned_clipboard_size);
+        if (!copy) return AG_IO;
+        memcpy(copy, owned_clipboard, owned_clipboard_size);
+        *png_out = copy;
+        *size_out = owned_clipboard_size;
+        return 1;
+    }
+    return read_x11_selection(atom_png, png_out, size_out);
+}
+
+static int clipboard_write_png_x11(const uint8_t *png, size_t size)
+{
+    if (!clipboard_window) return AG_UNAVAILABLE;
+    uint8_t *copy = malloc(size);
+    if (!copy) return AG_IO;
+    memcpy(copy, png, size);
+    free(owned_clipboard);
+    owned_clipboard = copy;
+    owned_clipboard_size = size;
+    owned_clipboard_png = true;
+    XSetSelectionOwner(display, atom_clipboard, clipboard_window, CurrentTime);
+    XFlush(display);
+    return XGetSelectionOwner(display, atom_clipboard) == clipboard_window ? 0 : AG_IO;
+}
+
 const struct ag_backend ag_x11 = {
     connect_x11, open_x11, close_x11, title_x11, size_x11, position_x11,
-    fullscreen_x11, minimize_x11, show_x11, pump_x11, present_x11
+    fullscreen_x11, minimize_x11, show_x11, pump_x11, present_x11,
+    .cursor = cursor_x11, .ime_area = ime_area_x11,
+    .clipboard_read_text = clipboard_read_text_x11,
+    .clipboard_write_text = clipboard_write_text_x11,
+    .clipboard_read_png = clipboard_read_png_x11,
+    .clipboard_write_png = clipboard_write_png_x11
 };

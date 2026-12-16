@@ -162,10 +162,39 @@ pub fn scale_factor(id: WindowId) -> Result<f32, error.GuiError> {
 pub extern fn monitors() -> Result<[Monitor], error.GuiError>
 
 /// Selects the cursor for an open window.
-pub extern fn set_cursor(id: WindowId, cursor: Cursor) -> Result<(), error.GuiError>
+pub fn set_cursor(id: WindowId, cursor: Cursor) -> Result<(), error.GuiError> {
+    let shape = match cursor {
+        Cursor.Default => native.AG_CURSOR_DEFAULT
+        Cursor.Pointer => native.AG_CURSOR_POINTER
+        Cursor.Text => native.AG_CURSOR_TEXT
+        Cursor.Crosshair => native.AG_CURSOR_CROSSHAIR
+        Cursor.Move => native.AG_CURSOR_MOVE
+        Cursor.ResizeHorizontal => native.AG_CURSOR_RESIZE_HORIZONTAL
+        Cursor.ResizeVertical => native.AG_CURSOR_RESIZE_VERTICAL
+        Cursor.ResizeDiagonalDown => native.AG_CURSOR_RESIZE_DOWN
+        Cursor.ResizeDiagonalUp => native.AG_CURSOR_RESIZE_UP
+        Cursor.NotAllowed => native.AG_CURSOR_NOT_ALLOWED
+        Cursor.Wait => native.AG_CURSOR_WAIT
+        Cursor.Hidden => native.AG_CURSOR_HIDDEN
+    }
+    return native_status.checked(ffi {
+        native.ag_set_cursor(id.value, shape)
+    }, "set cursor")
+}
 
 /// Positions the OS input method around a window-local logical rectangle.
-pub extern fn set_ime_area(id: WindowId, rect: geom.Rect) -> Result<(), error.GuiError>
+pub fn set_ime_area(id: WindowId, rect: geom.Rect) -> Result<(), error.GuiError> {
+    return native_status.checked(ffi {
+        native.ag_set_ime_area(id.value, rect.x, rect.y, rect.w, rect.h)
+    }, "set IME area")
+}
+
+/// Ends input method interaction when keyboard focus leaves the last editor.
+pub fn clear_ime_area(id: WindowId) -> Result<(), error.GuiError> {
+    return native_status.checked(ffi {
+        native.ag_set_ime_area(id.value, 0.0, 0.0, 0.0, 0.0)
+    }, "clear IME area")
+}
 
 test "initial window options provide a title and a positive size" {
     let options = WindowOptions {}

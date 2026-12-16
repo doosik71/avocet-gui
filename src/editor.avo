@@ -1,0 +1,604 @@
+use clipboard
+use color
+use error
+use event
+use geom
+use gfx
+use text as typography
+use window
+
+struct Snapshot {
+    text: str
+    anchor: i64
+    caret: i64
+}
+
+/// Application-owned text, selection, composition, and undo history for an editable field.
+pub struct State {
+    current: Snapshot
+    multiline: bool
+    preedit: str = ""
+    preedit_selection: event.TextRange? = none
+    history: [Snapshot] = []
+    revision: i64 = 0
+    last_revision: i64 = 0
+}
+
+fn normalize(text: str, multiline: bool) -> str {
+    let lines = text.replace("\r\n", "\n").replace("\r", "\n").replace("\0", "")
+    if multiline {
+        return lines
+    }
+    return lines.replace("\n", " ")
+}
+
+/// Starts with the caret after the supplied text.
+pub fn create(value: str = "", multiline: bool = false) -> State {
+    let text = normalize(value, multiline)
+    let start = Snapshot { text: text, anchor: text.len, caret: text.len }
+    return State { current: start, multiline: multiline, history: [start] }
+}
+
+/// Returns the committed text stored in the editor.
+pub fn value(state: State) -> str {
+    return state.current.text
+}
+
+/// Returns the caret position as a UTF-8 byte offset.
+pub fn caret(state: State) -> i64 {
+    return state.current.caret
+}
+
+/// Returns the active IME composition text, or an empty string when idle.
+pub fn preedit(state: State) -> str {
+    return state.preedit
+}
+
+/// Returns the optional active selection range inside the IME composition text.
+pub fn composition_selection(state: State) -> event.TextRange? {
+    return state.preedit_selection
+}
+
+/// Returns a normalized half-open range of UTF-8 byte offsets.
+pub fn selection(state: State) -> event.TextRange {
+    let item = state.current
+    if item.anchor < item.caret {
+        return event.TextRange { start: item.anchor, end: item.caret }
+    }
+    return event.TextRange { start: item.caret, end: item.anchor }
+}
+
+fn boundary(text: str, offset: i64) -> i64 {
+    let mut end = 0
+    for ch in text.chars() {
+        if end + ch.len > offset {
+            return end
+        }
+        end += ch.len
+    }
+    return end
+}
+
+/// Moves the caret to a character boundary. Extend preserves the current selection anchor.
+pub fn move_caret(state: mut State, offset: i64, extend: bool = false) {
+    state.current.caret = boundary(state.current.text, offset)
+    if not extend {
+        state.current.anchor = state.current.caret
+    }
+}
+
+/// Selects the entire committed text.
+pub fn select_all(state: mut State) {
+    state.current.anchor = 0
+    state.current.caret = state.current.text.len
+}
+
+fn record(state: mut State, next: Snapshot) {
+    state.history[state.revision] = state.current
+    if state.revision == 64 {
+        let mut index = 0
+        while index < 64 {
+            state.history[index] = state.history[index + 1]
+            index += 1
+        }
+        state.revision -= 1
+    }
+    state.revision += 1
+    state.last_revision = state.revision
+    if state.revision < state.history.len {
+        state.history[state.revision] = next
+    } else {
+        state.history.push(next)
+    }
+    state.current = next
+}
+
+fn replace_range(state: mut State, range: event.TextRange, text: str) {
+    let original = state.current.text
+    let replacement = "{original.slice(0, range.start)}{text}{original.slice(range.end, original.len)}"
+    let offset = range.start + text.len
+    if replacement == original {
+        move_caret(state, offset)
+        return
+    }
+    record(state, Snapshot { text: replacement, anchor: offset, caret: offset })
+}
+
+/// Replaces the selection with committed text. Newlines are normalized for the field.
+pub fn insert(state: mut State, text: str) {
+    replace_range(state, selection(state), normalize(text, state.multiline))
+}
+
+/// Reverts the editor to the previous snapshot in undo history.
+pub fn undo(state: mut State) {
+    if state.revision == 0 {
+        return
+    }
+    state.revision -= 1
+    state.current = state.history[state.revision]
+}
+
+/// Reapplies the next snapshot in undo history after an undo.
+pub fn redo(state: mut State) {
+    if state.revision == state.last_revision {
+        return
+    }
+    state.revision += 1
+    state.current = state.history[state.revision]
+}
+
+/// Clears any uncommitted IME composition text without changing the committed value.
+pub fn cancel_composition(state: mut State) {
+    state.preedit = ""
+    state.preedit_selection = none
+}
+
+/// Keeps composition separate from the document until the IME commits it.
+pub fn apply_ime(state: mut State, input: event.ImeEvent) {
+    match input {
+        event.ImeEvent.Update(update) => {
+            state.preedit = update.text
+            state.preedit_selection = update.selection
+        }
+        event.ImeEvent.Commit(commit) => {
+            cancel_composition(state)
+            insert(state, commit.text)
+        }
+        _ => cancel_composition(state)
+    }
+}
+
+fn word_part(ch: str) -> i64 {
+    if " \t\n\r".contains(ch) {
+        return 0
+    }
+    if "!\"#$%&'()*+,-./:;<=>?@[\\]^`|~".contains(ch) {
+        return 2
+    }
+    return 1
+}
+
+fn previous(text: str, offset: i64, word: bool) -> i64 {
+    if offset <= 0 {
+        return 0
+    }
+    let mut start = 0
+    let mut run = 0
+    let mut previous_run = 0
+    let mut part = -1
+    for ch in text.chars() {
+        let end = start + ch.len
+        let next = word_part(ch)
+        if part != next {
+            previous_run = run
+            run = start
+            part = next
+        }
+        if end >= offset {
+            if not word {
+                return start
+            }
+            if part == 0 {
+                return previous_run
+            }
+            return run
+        }
+        start = end
+    }
+    return 0
+}
+
+fn following(text: str, offset: i64, word: bool) -> i64 {
+    let mut start = offset
+    let mut part = -1
+    for ch in text.slice(offset, text.len).chars() {
+        if not word {
+            return start + ch.len
+        }
+        let next = word_part(ch)
+        if part < 0 {
+            part = next
+        }
+        if next != part and next != 0 {
+            return start
+        }
+        if next == 0 {
+            part = 0
+        }
+        start += ch.len
+    }
+    return text.len
+}
+
+fn line_start(text: str, offset: i64) -> i64 {
+    let mut position = 0
+    let mut start = 0
+    for ch in text.slice(0, offset).chars() {
+        position += ch.len
+        if ch == "\n" {
+            start = position
+        }
+    }
+    return start
+}
+
+fn line_end(text: str, offset: i64) -> i64 {
+    let mut end = offset
+    for ch in text.slice(offset, text.len).chars() {
+        if ch == "\n" {
+            return end
+        }
+        end += ch.len
+    }
+    return end
+}
+
+fn vertical(text: str, offset: i64, up: bool) -> i64 {
+    let first = line_start(text, offset)
+    let column = text.slice(first, offset).chars().len
+    let mut target = 0
+    if up {
+        if first == 0 {
+            return offset
+        }
+        target = line_start(text, first - 1)
+    } else {
+        let last = line_end(text, offset)
+        if last == text.len {
+            return offset
+        }
+        target = last + 1
+    }
+    let end = line_end(text, target)
+    let chars = text.slice(target, end).chars()
+    let mut index = 0
+    while index < chars.len and index < column {
+        target += chars[index].len
+        index += 1
+    }
+    return target
+}
+
+/// Applies a navigation or editing key. Printable characters enter via text or IME events.
+pub fn handle_key(state: mut State, input: event.KeyEvent) -> Result<bool, error.GuiError> {
+    match input.action {
+        event.KeyAction.Up => return Ok(false)
+        _ => {}
+    }
+    if state.preedit != "" or input.modifiers.alt or input.modifiers.super {
+        return Ok(false)
+    }
+    let text = state.current.text
+    let offset = state.current.caret
+    let range = selection(state)
+    let control = input.modifiers.control
+    let shift = input.modifiers.shift
+    match input.key {
+        event.Key.A if control => select_all(state)
+        event.Key.C if control => {
+            if range.start != range.end {
+                clipboard.write_text(text.slice(range.start, range.end))?
+            }
+        }
+        event.Key.X if control => {
+            if range.start != range.end {
+                clipboard.write_text(text.slice(range.start, range.end))?
+                replace_range(state, range, "")
+            }
+        }
+        event.Key.V if control => {
+            let pasted = clipboard.read_text()? ?? return Ok(true)
+            insert(state, pasted)
+        }
+        event.Key.Z if control and shift => redo(state)
+        event.Key.Z if control => undo(state)
+        event.Key.Y if control => redo(state)
+        event.Key.ArrowLeft => {
+            let next = if not shift and range.start != range.end {
+                range.start
+            } else {
+                previous(text, offset, control)
+            }
+            move_caret(state, next, shift)
+        }
+        event.Key.ArrowRight => {
+            let next = if not shift and range.start != range.end {
+                range.end
+            } else {
+                following(text, offset, control)
+            }
+            move_caret(state, next, shift)
+        }
+        event.Key.ArrowUp if state.multiline => move_caret(state, vertical(text, offset, true), shift)
+        event.Key.ArrowDown if state.multiline => move_caret(state, vertical(text, offset, false), shift)
+        event.Key.Home => move_caret(state, if control {
+            0
+        } else {
+            line_start(text, offset)
+        }, shift)
+        event.Key.End => move_caret(state, if control {
+            text.len
+        } else {
+            line_end(text, offset)
+        }, shift)
+        event.Key.Backspace => {
+            let start = if range.start == range.end {
+                previous(text, offset, control)
+            } else {
+                range.start
+            }
+            replace_range(state, event.TextRange { start: start, end: range.end }, "")
+        }
+        event.Key.Delete => {
+            let end = if range.start == range.end {
+                following(text, offset, control)
+            } else {
+                range.end
+            }
+            replace_range(state, event.TextRange { start: range.start, end: end }, "")
+        }
+        event.Key.Enter if state.multiline and not control => insert(state, "\n")
+        _ => return Ok(false)
+    }
+    return Ok(true)
+}
+
+/// Drawing choices for the content of a text field. The caller draws its surrounding surface.
+pub struct Appearance {
+    pub font: typography.TextStyle = typography.TextStyle { size: 16.0 }
+    pub line_height: f32 = 24.0
+    pub selection: color.Color = color.hex(0xd4e5fc)
+    pub accent: color.Color = color.hex(0x2458b8)
+}
+
+struct Viewport {
+    left: f32
+    top: f32
+    caret: geom.Rect
+}
+
+fn advance(text: str, font: typography.TextStyle) -> Result<f32, error.GuiError> {
+    if text == "" {
+        return Ok(0.0)
+    }
+    return Ok(typography.measure(text, font)?.width)
+}
+
+fn viewport(text: str, offset: i64, bounds: geom.Rect, look: Appearance) -> Result<Viewport, error.GuiError> {
+    let line = text.slice(0, offset).split("\n").len - 1
+    let x = advance(text.slice(line_start(text, offset), offset), look.font)?
+    let y = f32(line) * look.line_height
+    let left = if x + 2.0 > bounds.w {
+        x + 2.0 - bounds.w
+    } else {
+        0.0
+    }
+    let top = if y + look.line_height > bounds.h {
+        y + look.line_height - bounds.h
+    } else {
+        0.0
+    }
+    return Ok(Viewport { left: left, top: top, caret: geom.Rect { x: bounds.x + x - left, y: bounds.y + y - top, w: 2.0, h: look.line_height } })
+}
+
+/// Returns the UTF-8 caret position nearest a window-local pointer position.
+pub fn hit_test(state: State, position: geom.Point, bounds: geom.Rect, look: Appearance = Appearance {}) -> Result<i64, error.GuiError> {
+    let text = state.current.text
+    let scroll = viewport(text, state.current.caret, bounds, look)?
+    let row = i64((position.y - bounds.y + scroll.top) / look.line_height)
+    let x = position.x - bounds.x + scroll.left
+    let mut start = 0
+    let mut index = 0
+    for line in text.split("\n") {
+        if index >= row {
+            let mut offset = 0
+            let mut left: f32 = 0.0
+            for ch in line.chars() {
+                let width = advance(line.slice(0, offset + ch.len), look.font)?
+                if x <= (left + width) / 2.0 {
+                    return Ok(start + offset)
+                }
+                offset += ch.len
+                left = width
+            }
+            return Ok(start + offset)
+        }
+        start += line.len + 1
+        index += 1
+    }
+    return Ok(text.len)
+}
+
+/// Draws text, selection, preedit, and caret. The returned rectangle positions the OS IME.
+pub fn draw(state: State, scene: mut gfx.Scene, bounds: geom.Rect, focused: bool, look: Appearance = Appearance {}) -> Result<geom.Rect, error.GuiError> {
+    let original = state.current.text
+    let selected = selection(state)
+    let preview = if focused {
+        state.preedit
+    } else {
+        ""
+    }
+    let text = if preview == "" {
+        original
+    } else {
+        "{original.slice(0, selected.start)}{preview}{original.slice(selected.end, original.len)}"
+    }
+    let composition_end = selected.start + preview.len
+    let offset = if preview == "" {
+        state.current.caret
+    } else {
+        let end = match state.preedit_selection {
+            Some(range) => range.end
+            none => preview.len
+        }
+        selected.start + boundary(preview, end)
+    }
+    let scroll = viewport(text, offset, bounds, look)?
+    let left = bounds.x - scroll.left
+    let mark_end = if preview == "" {
+        selected.end
+    } else {
+        composition_end
+    }
+    let mut y = bounds.y - scroll.top
+    let mut start = 0
+    gfx.push_clip(scene, bounds)
+    for line in text.split("\n") {
+        let end = start + line.len
+        if y + look.line_height > bounds.y and y < bounds.y + bounds.h {
+            if focused and selected.start < mark_end and selected.start <= end and mark_end > start {
+                let a = if selected.start > start {
+                    selected.start - start
+                } else {
+                    0
+                }
+                let b = if mark_end < end {
+                    mark_end - start
+                } else {
+                    line.len
+                }
+                let x1 = left + advance(line.slice(0, a), look.font)?
+                let x2 = left + advance(line.slice(0, b), look.font)?
+                let extra: f32 = if mark_end > end {
+                    4.0
+                } else {
+                    0.0
+                }
+                if preview == "" {
+                    gfx.fill_rect(scene, geom.Rect { x: x1, y: y, w: x2 - x1 + extra, h: look.line_height }, gfx.Paint.Solid(look.selection))
+                } else {
+                    gfx.fill_rect(scene, geom.Rect { x: x1, y: y + look.line_height - 2.0, w: x2 - x1 + extra, h: 2.0 }, gfx.Paint.Solid(look.accent))
+                }
+            }
+            if line != "" {
+                let width = advance(line, look.font)?
+                gfx.draw_text(scene, geom.Rect { x: left, y: y, w: width + 2.0, h: look.line_height }, [typography.Span { content: line, style: look.font }])
+            }
+        }
+        y += look.line_height
+        start = end + 1
+    }
+    if focused {
+        gfx.fill_rect(scene, scroll.caret, gfx.Paint.Solid(look.accent))
+    }
+    gfx.pop_clip(scene)
+    return Ok(scroll.caret)
+}
+
+test "editor normalizes newlines and clamps UTF-8 boundaries" {
+    let single = create("한글\r\n줄바꿈", false)
+    assert value(single) == "한글 줄바꿈"
+    let mut multi = create("한글\r\n줄", true)
+    assert value(multi) == "한글\n줄"
+    move_caret(multi, 2)
+    assert caret(multi) == 0
+    move_caret(multi, 4)
+    assert caret(multi) == 3
+    move_caret(multi, 6, true)
+    let range = selection(multi)
+    assert range.start == 3 and range.end == 6
+}
+
+test "editor handles undo, redo, word movement, and multiline navigation" {
+    let id = window.WindowId { value: 1 }
+    let mut field = create("hello world\n한글 테스트", true)
+    assert value(field) == "hello world\n한글 테스트"
+    assert caret(field) == field.current.text.len
+
+    let up = handle_key(field, event.KeyEvent { window: id, key: event.Key.ArrowUp, action: event.KeyAction.Down, modifiers: event.Modifiers {} })
+    assert match up {
+        Ok(v) => v
+        Err(_) => false
+    }
+    assert caret(field) == 6
+
+    let home = handle_key(field, event.KeyEvent { window: id, key: event.Key.Home, action: event.KeyAction.Down, modifiers: event.Modifiers {} })
+    assert match home {
+        Ok(v) => v
+        Err(_) => false
+    }
+    assert caret(field) == 0
+
+    let word_right = handle_key(field, event.KeyEvent { window: id, key: event.Key.ArrowRight, action: event.KeyAction.Down, modifiers: event.Modifiers { control: true } })
+    assert match word_right {
+        Ok(v) => v
+        Err(_) => false
+    }
+    assert caret(field) == 6
+
+    let del_word = handle_key(field, event.KeyEvent { window: id, key: event.Key.Delete, action: event.KeyAction.Down, modifiers: event.Modifiers { control: true } })
+    assert match del_word {
+        Ok(v) => v
+        Err(_) => false
+    }
+    assert value(field) == "hello 한글 테스트"
+
+    let undo_key = handle_key(field, event.KeyEvent { window: id, key: event.Key.Z, action: event.KeyAction.Down, modifiers: event.Modifiers { control: true } })
+    assert match undo_key {
+        Ok(v) => v
+        Err(_) => false
+    }
+    assert value(field) == "hello world\n한글 테스트"
+
+    let redo_key = handle_key(field, event.KeyEvent { window: id, key: event.Key.Z, action: event.KeyAction.Down, modifiers: event.Modifiers { control: true, shift: true } })
+    assert match redo_key {
+        Ok(v) => v
+        Err(_) => false
+    }
+    assert value(field) == "hello 한글 테스트"
+
+    undo(field)
+    let down = handle_key(field, event.KeyEvent { window: id, key: event.Key.ArrowDown, action: event.KeyAction.Down, modifiers: event.Modifiers {} })
+    assert match down {
+        Ok(v) => v
+        Err(_) => false
+    }
+    assert caret(field) == field.current.text.len
+
+    let enter = handle_key(field, event.KeyEvent { window: id, key: event.Key.Enter, action: event.KeyAction.Down, modifiers: event.Modifiers {} })
+    assert match enter {
+        Ok(v) => v
+        Err(_) => false
+    }
+    assert value(field) == "hello world\n한글 테스트\n"
+}
+
+test "editor keeps IME preedit separate until commit or cancel" {
+    let id = window.WindowId { value: 1 }
+    let mut field = create("가나")
+    move_caret(field, 3)
+    apply_ime(field, event.ImeEvent.Start(id))
+    apply_ime(field, event.ImeEvent.Update(event.Composition { window: id, text: "다라", selection: Some(event.TextRange { start: 3, end: 6 }) }))
+    assert preedit(field) == "다라"
+    assert value(field) == "가나"
+    let blocked = handle_key(field, event.KeyEvent { window: id, key: event.Key.Backspace, action: event.KeyAction.Down, modifiers: event.Modifiers {} })
+    assert match blocked {
+        Ok(v) => not v
+        Err(_) => false
+    }
+    apply_ime(field, event.ImeEvent.Cancel(id))
+    assert preedit(field) == "" and value(field) == "가나"
+    apply_ime(field, event.ImeEvent.Update(event.Composition { window: id, text: "한", selection: Some(event.TextRange { start: 3, end: 3 }) }))
+    apply_ime(field, event.ImeEvent.Commit(event.TextEvent { window: id, text: "한" }))
+    assert preedit(field) == "" and value(field) == "가한나" and caret(field) == 6
+}

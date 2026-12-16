@@ -12,6 +12,7 @@ pub struct Cmd<M> {
 pub enum Effect<M> {
     NextFrame(M)
     Focus(str)
+    CopyText(str)
     Theme(style.ThemeMode)
 }
 
@@ -52,7 +53,9 @@ pub fn focus<M>(key: str) -> Cmd<M> {
 }
 
 /// Schedules writing text to the OS clipboard.
-pub extern fn copy_text<M>(content: str) -> Cmd<M>
+pub fn copy_text<M>(content: str) -> Cmd<M> {
+    return Cmd<M> { effects: [Effect.CopyText(content)] }
+}
 
 /// Switches the application's built-in theme mode and clears an active theme override.
 pub fn set_theme_mode<M>(mode: style.ThemeMode) -> Cmd<M> {

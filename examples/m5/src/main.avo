@@ -1,0 +1,499 @@
+use gui
+use gui.clipboard
+use gui.cmd
+use gui.editor
+use gui.error
+use gui.event
+use gui.geom
+use gui.gfx
+use gui.image
+use gui.layout
+use gui.style
+use gui.ui
+use gui.window
+use std.env
+use std.io
+
+enum Message {
+    Clear
+    CopyImage
+    PasteImage
+    ToggleTheme
+}
+
+struct Model {
+    title: editor.State
+    notes: editor.State
+    selection_field: str = ""
+    dragging: bool = false
+    dark: bool = false
+    status: str = "Drop a file anywhere in this window."
+    preview: image.Image? = none
+}
+
+fn initial() -> Model {
+    return Model { title: editor.create("한글 입력 · Input demo"), notes: editor.create("한글 IME 테스트 · Hello 日本語 漢字\nUse Shift and the arrow keys to select text.", true) }
+}
+
+fn view(state: Model) -> ui.Node<Message> {
+    let field = ui.editor_field<Message>(state.title, ui.EditorField { key: Some("title"), label: Some("Single line"), placeholder: "Type a title (Korean IME supported)...", padding: geom.uniform_insets(9.0), height: layout.Length.Pixels(42.0) })
+    let notes = ui.editor_field<Message>(state.notes, ui.EditorField { key: Some("notes"), label: Some("Multiline"), placeholder: "Type multiline notes or drop files here...", padding: geom.uniform_insets(9.0), height: layout.Length.Pixels(123.0) })
+    let preview = match state.preview {
+        Some(pixels) => ui.image<Message>(pixels, ui.Image { width: layout.Length.Pixels(24.0), height: layout.Length.Pixels(24.0) })
+        none => ui.spacer<Message>()
+    }
+    let actions = ui.row<Message>([ui.button<Message>("Clear fields", Message.Clear, ui.Button { key: Some("clear") }), ui.button<Message>("Copy sample image", Message.CopyImage, ui.Button { key: Some("copy-image"), variant: ui.Variant.Neutral }), ui.button<Message>("Paste image", Message.PasteImage, ui.Button { key: Some("paste-image"), variant: ui.Variant.Neutral }), ui.button<Message>(if state.dark {
+        "Light"
+    } else {
+        "Dark"
+    }, Message.ToggleTheme, ui.Button { key: Some("theme"), variant: ui.Variant.Ghost }), preview], ui.Row { gap: 8.0, align: layout.Align.Center })
+    let token = ui.badge<Message>(if state.dragging {
+        "Dragging sample"
+    } else {
+        "Drag this sample"
+    }, ui.Badge { variant: ui.Variant.Primary })
+    let source = ui.drag_source<Message>(token, ui.DragData.Text("[local drop]"), ui.DragSource { key: Some("source"), width: layout.Length.Pixels(132.0) })
+    let target = ui.drop_zone<Message>(ui.badge<Message>("Drop sample here"), "target")
+    let drag = ui.row<Message>([source, target], ui.Row { gap: 20.0, align: layout.Align.Center })
+    let content = ui.column<Message>([ui.text<Message>("Input showcase", ui.Text { size: 25.0 }), ui.text<Message>("Tab/Shift+Tab moves focus. Ctrl+L clears fields. Ctrl+D toggles theme."), ui.text<Message>("Single line"), field, ui.text<Message>("Multiline"), notes, actions, drag, ui.text<Message>(state.status)], ui.Column { gap: 8.0, padding: geom.uniform_insets(20.0), align: layout.Align.Stretch })
+    let scope = ui.focus_scope<Message>(content, ui.FocusScope { initial_focus: Some("title") })
+    return ui.keymap<Message>(scope, [ui.KeyBinding<Message> { key: event.Key.L, modifiers: event.Modifiers { control: true }, message: Message.Clear }, ui.KeyBinding<Message> { key: event.Key.D, modifiers: event.Modifiers { control: true }, message: Message.ToggleTheme }])
+}
+
+fn sample_image() -> Result<image.Image, error.GuiError> {
+    return image.from_rgba(2, 2, [42, 98, 195, 255, 232, 158, 72, 255, 74, 147, 84, 255, 251, 231, 167, 255])
+}
+
+fn apply_message(state: mut Model, message: Message) -> Result<cmd.Cmd<Message>, error.GuiError> {
+    match message {
+        Message.Clear => {
+            state.title = editor.create()
+            state.notes = editor.create("", true)
+            state.status = "Fields cleared."
+        }
+        Message.CopyImage => {
+            clipboard.write_image(sample_image()?)?
+            state.status = "Sample image copied."
+        }
+        Message.PasteImage => {
+            state.preview = clipboard.read_image()?
+            state.status = if state.preview == none {
+                "Clipboard has no image."
+            } else {
+                "Image pasted from clipboard."
+            }
+        }
+        Message.ToggleTheme => {
+            state.dark = not state.dark
+            state.status = if state.dark {
+                "Switched to dark theme."
+            } else {
+                "Switched to light theme."
+            }
+            return Ok(cmd.set_theme_mode<Message>(if state.dark {
+                style.ThemeMode.Dark
+            } else {
+                style.ThemeMode.Light
+            }))
+        }
+    }
+    return Ok(cmd.empty<Message>())
+}
+
+fn focused(runtime: gui.Runtime<Message>) -> str {
+    if gui.has_focus<Message>(runtime, "title") {
+        return "title"
+    }
+    if gui.has_focus<Message>(runtime, "notes") {
+        return "notes"
+    }
+    return ""
+}
+
+fn get_editor(state: Model, key: str) -> editor.State {
+    return if key == "title" {
+        state.title
+    } else {
+        state.notes
+    }
+}
+
+fn set_editor(state: mut Model, key: str, field: editor.State) {
+    if key == "title" {
+        state.title = field
+    } else {
+        state.notes = field
+    }
+}
+
+fn over(runtime: gui.Runtime<Message>, key: str, point: geom.Point) -> bool {
+    let item = ui.find_key<Message>(runtime.frame, key) ?? return false
+    return geom.contains(item.bounds, point)
+}
+
+fn unsupported(result: Result<(), error.GuiError>) -> Result<(), error.GuiError> {
+    match result {
+        Err(e) => match e.kind {
+            error.ErrorKind.Unsupported => return Ok(())
+            _ => return Err(e)
+        }
+        Ok(_) => return Ok(())
+    }
+}
+
+fn handle_pointer(state: mut Model, runtime: gui.Runtime<Message>, id: window.WindowId, pointer: event.PointerEvent) -> Result<bool, error.GuiError> {
+    let point = pointer.position
+    let mut field = ""
+    if over(runtime, "title", point) {
+        field = "title"
+    }
+    if over(runtime, "notes", point) {
+        field = "notes"
+    }
+    match pointer.action {
+        event.PointerAction.Move => {
+            if field != "" {
+                unsupported(window.set_cursor(id, window.Cursor.Text))?
+            } else if over(runtime, "source", point) or state.dragging {
+                unsupported(window.set_cursor(id, window.Cursor.Move))?
+            } else if over(runtime, "clear", point) or over(runtime, "copy-image", point) or over(runtime, "paste-image", point) or over(runtime, "theme", point) {
+                unsupported(window.set_cursor(id, window.Cursor.Pointer))?
+            } else {
+                unsupported(window.set_cursor(id, window.Cursor.Default))?
+            }
+            if state.selection_field != "" {
+                let key = state.selection_field
+                let area = ui.find_editor<Message>(runtime.frame, key) ?? return Ok(false)
+                let mut input = get_editor(state, key)
+                let offset = editor.hit_test(input, point, area.bounds)?
+                editor.move_caret(input, offset, true)
+                set_editor(state, key, input)
+                return Ok(true)
+            }
+            return Ok(false)
+        }
+        event.PointerAction.Down => {
+            match pointer.button {
+                Some(event.PointerButton.Primary) => {}
+                _ => return Ok(false)
+            }
+            let area = ui.find_editor<Message>(runtime.frame, field) ?? return Ok(false)
+            let mut input = get_editor(state, field)
+            let offset = editor.hit_test(input, point, area.bounds)?
+            editor.move_caret(input, offset, pointer.modifiers.shift)
+            set_editor(state, field, input)
+            state.selection_field = field
+            return Ok(true)
+        }
+        event.PointerAction.Up => {
+            state.selection_field = ""
+            return Ok(false)
+        }
+        event.PointerAction.Cancel => {
+            state.selection_field = ""
+            return Ok(false)
+        }
+        _ => return Ok(false)
+    }
+}
+
+struct Demo {
+    id: window.WindowId
+    model: Model
+    runtime: gui.Runtime<Message>
+}
+
+impl event.Handler for Demo {
+    fn handle(self, current: event.Event) -> Result<event.RunControl<Demo>, error.GuiError> {
+        let mut runtime = self.runtime
+        let mut state = self.model
+        let prior = focused(runtime)
+        let mut changed = false
+        let mut focus_request = ""
+        match current {
+            event.Event.Pointer(pointer) => {
+                changed = handle_pointer(state, runtime, self.id, pointer)?
+                match pointer.action {
+                    event.PointerAction.Down => {
+                        focus_request = state.selection_field
+                    }
+                    _ => {}
+                }
+                match pointer.device {
+                    event.PointerDevice.Touch => {
+                        state.status = "Touch pointer {pointer.id}"
+                        changed = true
+                    }
+                    event.PointerDevice.Pen => {
+                        let pressure = pointer.pressure ?? 0.0
+                        state.status = "Pen pointer {pointer.id} · pressure {pressure:.2}"
+                        changed = true
+                    }
+                    _ => {}
+                }
+            }
+            event.Event.Key(key) if prior != "" => {
+                let mut field = get_editor(state, prior)
+                match editor.handle_key(field, key) {
+                    Ok(handled) => {
+                        if handled {
+                            set_editor(state, prior, field)
+                            changed = true
+                        }
+                    }
+                    Err(e) => {
+                        state.status = e.message
+                        changed = true
+                    }
+                }
+            }
+            event.Event.TextInput(input) if prior != "" => {
+                let mut field = get_editor(state, prior)
+                editor.insert(field, input.text)
+                set_editor(state, prior, field)
+                changed = true
+            }
+            event.Event.Ime(input) if prior != "" => {
+                let mut field = get_editor(state, prior)
+                editor.apply_ime(field, input)
+                set_editor(state, prior, field)
+                changed = true
+            }
+            event.Event.FilesDropped(drop) => {
+                let mut notes = state.notes
+                editor.insert(notes, "\n{drop.paths.join("\n")}")
+                state.notes = notes
+                state.status = "Received {drop.paths.len} file path(s)."
+                focus_request = "notes"
+                changed = true
+            }
+            event.Event.Gesture(gesture) => {
+                state.status = "Scale {gesture.scale:.2} · rotation {gesture.rotation:.2} rad"
+                changed = true
+            }
+            event.Event.Window(event.WindowEvent.Unfocused(_)) if prior != "" => {
+                let mut field = get_editor(state, prior)
+                editor.cancel_composition(field)
+                set_editor(state, prior, field)
+                changed = true
+            }
+            _ => {}
+        }
+        let reaction = gui.handle_view_event<Message>(runtime, self.id, current)?
+        if reaction.exit {
+            return Ok(event.RunControl.Exit(Demo { id: self.id, model: state, runtime: runtime }))
+        }
+        let dragging = gui.dragging<Message>(runtime)
+        if dragging != state.dragging {
+            state.dragging = dragging
+            changed = true
+        }
+        match reaction.dropped {
+            Some(drop) => match drop.content.data {
+                ui.DragData.Text(content) => {
+                    let mut notes = state.notes
+                    editor.insert(notes, content)
+                    state.notes = notes
+                    state.status = "Local sample dropped into the notes."
+                    focus_request = "notes"
+                    changed = true
+                }
+                _ => {}
+            }
+            none => {}
+        }
+        let mut pending_commands: [cmd.Cmd<Message>] = []
+        for message in reaction.messages {
+            match apply_message(state, message) {
+                Err(e) => {
+                    state.status = e.message
+                }
+                Ok(command) => {
+                    pending_commands.push(command)
+                }
+            }
+            changed = true
+        }
+        if prior != "" and (focused(runtime) != prior or focus_request != "" and focus_request != prior) {
+            let mut field = get_editor(state, prior)
+            editor.cancel_composition(field)
+            set_editor(state, prior, field)
+            changed = true
+        }
+        if changed {
+            if focus_request != "" {
+                pending_commands.push(cmd.focus<Message>(focus_request))
+            }
+            let effect = if pending_commands.len == 0 {
+                cmd.empty<Message>()
+            } else {
+                cmd.batch<Message>(pending_commands)
+            }
+            gui.update_view<Message>(runtime, view(state), effect)?
+        }
+        if changed or reaction.redraw {
+            match ui.find_editor<Message>(runtime.frame, focused(runtime)) {
+                Some(area) => unsupported(window.set_ime_area(self.id, area.caret))?
+                none => {
+                    if prior != "" {
+                        unsupported(window.clear_ime_area(self.id))?
+                    }
+                }
+            }
+            gfx.present(self.id, runtime.frame.scene)?
+        }
+        return Ok(event.RunControl.Continue(Demo { id: self.id, model: state, runtime: runtime }))
+    }
+}
+
+fn mounted(state: Model) -> Result<gui.Runtime<Message>, error.GuiError> {
+    return gui.mount_view<Message>(view(state), geom.Size { w: 620.0, h: 454.0 }, style.ThemeMode.Light)
+}
+
+fn run() -> Result<(), error.GuiError> {
+    let state = initial()
+    let runtime = mounted(state)?
+    let id = window.open(window.WindowOptions { title: "Avocet Input Showcase", width: 620.0, height: 454.0, min_size: Some(geom.Size { w: 540.0, h: 430.0 }) })?
+    let final = event.run<Demo>(Demo { id: id, model: state, runtime: runtime })
+    let closed = window.close(id)
+    let finished = final?
+    if std.env.args().contains("--print-result") {
+        let title = editor.value(finished.model.title)
+        let notes = editor.value(finished.model.notes)
+        println("Title: {title}\nNotes: {notes}")
+    }
+    return closed
+}
+
+fn center_of(rect: geom.Rect) -> geom.Point {
+    return geom.Point { x: rect.x + rect.w / 2.0, y: rect.y + rect.h / 2.0 }
+}
+
+fn has_ink(frame: image.Image) -> bool {
+    let pixels = image.rgba(frame)
+    let mut index: i64 = 0
+    while index + 3 < i64(pixels.len) {
+        if pixels[index] < 240 or pixels[index + 1] < 240 or pixels[index + 2] < 240 {
+            return true
+        }
+        index += 4
+    }
+    return false
+}
+
+fn check_script_rendering() -> Result<(), error.GuiError> {
+    let samples = ["한글", "日本語", "漢字", "Hello한글日本語漢字", "한글 日本語 漢字 😀", "e\u{0301} 🇰🇷 👨‍👩‍👧‍👦"]
+    for sample in samples {
+        let runtime = gui.mount_view<Message>(ui.text<Message>(sample, ui.Text { size: 16.0 }), geom.Size { w: 280.0, h: 48.0 }, style.ThemeMode.Light)?
+        let rendered = gfx.render_image(runtime.frame.scene, 280, 48)?
+        if not has_ink(rendered) {
+            return Err(error.GuiError { kind: error.ErrorKind.Render, message: "default font rendered blank pixels for '{sample}'" })
+        }
+    }
+    return Ok(())
+}
+
+fn smoke() -> Result<(), error.GuiError> {
+    check_script_rendering()?
+    let mut field = editor.create("한글 word")
+    editor.move_caret(field, 2)
+    assert editor.caret(field) == 0
+    editor.move_caret(field, 6, true)
+    assert editor.selection(field).end == 6
+    editor.insert(field, "가")
+    assert editor.value(field) == "가 word"
+    editor.undo(field)
+    assert editor.value(field) == "한글 word" and editor.selection(field).end == 6
+    editor.redo(field)
+    assert editor.value(field) == "가 word"
+    editor.move_caret(field, 0)
+    let id = window.WindowId { value: 0 }
+    editor.apply_ime(field, event.ImeEvent.Start(id))
+    editor.apply_ime(field, event.ImeEvent.Update(event.Composition { window: id, text: "입력", selection: Some(event.TextRange { start: 3, end: 3 }) }))
+    assert editor.preedit(field) == "입력" and editor.value(field) == "가 word"
+    editor.apply_ime(field, event.ImeEvent.Commit(event.TextEvent { window: id, text: "입력" }))
+    assert editor.preedit(field) == "" and editor.value(field) == "입력가 word" and editor.caret(field) == 6
+    editor.handle_key(field, event.KeyEvent { window: id, key: event.Key.ArrowRight, action: event.KeyAction.Down, modifiers: event.Modifiers { control: true } })?
+    assert editor.caret(field) == 10
+
+    let mut state = initial()
+    let mut title = state.title
+    editor.apply_ime(title, event.ImeEvent.Update(event.Composition { window: id, text: "조합", selection: Some(event.TextRange { start: 6, end: 6 }) }))
+    state.title = title
+    let mut runtime = mounted(state)?
+    assert focused(runtime) == "title"
+    let title_area = ui.find_editor<Message>(runtime.frame, "title") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "missing title editor" })
+    let hit = editor.hit_test(state.title, geom.Point { x: title_area.bounds.x + 1.0, y: title_area.bounds.y + 4.0 }, title_area.bounds)?
+    assert hit == 0
+
+    gui.handle_view_event<Message>(runtime, id, event.Event.Key(event.KeyEvent { window: id, key: event.Key.Tab, action: event.KeyAction.Down, modifiers: event.Modifiers {} }))?
+    assert focused(runtime) == "notes"
+    gui.handle_view_event<Message>(runtime, id, event.Event.Key(event.KeyEvent { window: id, key: event.Key.Tab, action: event.KeyAction.Down, modifiers: event.Modifiers { shift: true } }))?
+    assert focused(runtime) == "title"
+
+    let shortcut = gui.handle_view_event<Message>(runtime, id, event.Event.Key(event.KeyEvent { window: id, key: event.Key.L, action: event.KeyAction.Down, modifiers: event.Modifiers { control: true } }))?
+    assert shortcut.messages.len == 1
+    let theme_shortcut = gui.handle_view_event<Message>(runtime, id, event.Event.Key(event.KeyEvent { window: id, key: event.Key.D, action: event.KeyAction.Down, modifiers: event.Modifiers { control: true } }))?
+    assert theme_shortcut.messages.len == 1
+
+    let source_box = ui.find_key<Message>(runtime.frame, "source") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "missing drag source" })
+    let target_box = ui.find_key<Message>(runtime.frame, "target") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "missing drop target" })
+    let start = center_of(source_box.bounds)
+    let end = center_of(target_box.bounds)
+    gui.handle_view_event<Message>(runtime, id, event.Event.Pointer(event.PointerEvent { window: id, id: 1, device: event.PointerDevice.Mouse, action: event.PointerAction.Down, position: start, button: Some(event.PointerButton.Primary), modifiers: event.Modifiers {} }))?
+    gui.handle_view_event<Message>(runtime, id, event.Event.Pointer(event.PointerEvent { window: id, id: 1, device: event.PointerDevice.Mouse, action: event.PointerAction.Move, position: end, button: none, modifiers: event.Modifiers {} }))?
+    assert gui.dragging<Message>(runtime)
+    let dropped = gui.handle_view_event<Message>(runtime, id, event.Event.Pointer(event.PointerEvent { window: id, id: 1, device: event.PointerDevice.Mouse, action: event.PointerAction.Up, position: end, button: Some(event.PointerButton.Primary), modifiers: event.Modifiers {} }))?
+    assert not gui.dragging<Message>(runtime)
+    let dropped_text = match dropped.dropped {
+        Some(item) => match item.content.data {
+            ui.DragData.Text(text) => text
+            _ => ""
+        }
+        none => ""
+    }
+    assert dropped_text == "[local drop]"
+
+    let file_drop = gui.handle_view_event<Message>(runtime, id, event.Event.FilesDropped(event.FilesDropped { window: id, position: end, paths: ["/tmp/sample.txt"] }))?
+    let dropped_files = match file_drop.dropped {
+        Some(item) => match item.content.data {
+            ui.DragData.Files(paths) => paths.len
+            _ => 0
+        }
+        none => 0
+    }
+    assert dropped_files == 1
+
+    let trapped = ui.focus_scope<Message>(ui.row<Message>([ui.button<Message>("First", Message.Clear, ui.Button { key: Some("first") }), ui.button<Message>("Second", Message.ToggleTheme, ui.Button { key: Some("second") })]), ui.FocusScope { trap: true, initial_focus: Some("first") })
+    let mut trap_runtime = gui.mount_view<Message>(trapped, geom.Size { w: 320.0, h: 80.0 })?
+    assert gui.has_focus<Message>(trap_runtime, "first")
+    gui.handle_view_event<Message>(trap_runtime, id, event.Event.Key(event.KeyEvent { window: id, key: event.Key.Tab, action: event.KeyAction.Down, modifiers: event.Modifiers {} }))?
+    assert gui.has_focus<Message>(trap_runtime, "second")
+    gui.handle_view_event<Message>(trap_runtime, id, event.Event.Key(event.KeyEvent { window: id, key: event.Key.Tab, action: event.KeyAction.Down, modifiers: event.Modifiers {} }))?
+    assert gui.has_focus<Message>(trap_runtime, "first")
+
+    let frame = gfx.render_image(runtime.frame.scene, 620, 454)?
+    assert image.width(frame) == 620 and image.height(frame) == 454
+    return Ok(())
+}
+
+pub fn main() -> i32 {
+    let headless = std.env.args().contains("--smoke")
+    let result = if headless {
+        smoke()
+    } else {
+        run()
+    }
+    match result {
+        Ok(_) => {
+            if headless {
+                println("M5 input smoke test passed")
+            }
+            return 0
+        }
+        Err(e) => {
+            std.io.eprintln(e.message)
+            return 1
+        }
+    }
+}

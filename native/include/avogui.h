@@ -24,6 +24,26 @@
 #define AG_SCROLL 11
 #define AG_KEY 12
 #define AG_THEME_CHANGED 13
+#define AG_TEXT_INPUT 14
+#define AG_IME_START 15
+#define AG_IME_UPDATE 16
+#define AG_IME_COMMIT 17
+#define AG_IME_CANCEL 18
+#define AG_FILES_DROPPED 19
+#define AG_GESTURE 20
+
+#define AG_CURSOR_DEFAULT 0
+#define AG_CURSOR_POINTER 1
+#define AG_CURSOR_TEXT 2
+#define AG_CURSOR_CROSSHAIR 3
+#define AG_CURSOR_MOVE 4
+#define AG_CURSOR_RESIZE_HORIZONTAL 5
+#define AG_CURSOR_RESIZE_VERTICAL 6
+#define AG_CURSOR_RESIZE_DOWN 7
+#define AG_CURSOR_RESIZE_UP 8
+#define AG_CURSOR_NOT_ALLOWED 9
+#define AG_CURSOR_WAIT 10
+#define AG_CURSOR_HIDDEN 11
 
 #define AG_POINTER_ENTER 0
 #define AG_POINTER_MOVE 1
@@ -118,11 +138,25 @@ int32_t ag_is_focused(int64_t id);
 float ag_scale_factor(int64_t id);
 int32_t ag_request_redraw(int64_t id);
 int32_t ag_system_dark(void);
+int32_t ag_set_cursor(int64_t id, int32_t cursor);
+/* A zero-sized area clears the editor's IME association. */
+int32_t ag_set_ime_area(int64_t id, float x, float y, float width, float height);
 
 struct ag_event ag_next_event(int64_t timeout_ms);
 int32_t ag_begin_event_run(void);
 struct ag_event ag_run_next_event(void);
 void ag_end_event_run(void);
+/* Valid until the next event is read or the run ends. Drop paths are packed NUL-terminated strings. */
+/* Owned by the event queue until the next receive or end of the event run. */
+const char *ag_event_data(int64_t offset);
+
+int32_t ag_clipboard_read_text(void);
+const char *ag_clipboard_text(void);
+int32_t ag_clipboard_write_text(const char *text);
+int32_t ag_clipboard_read_image(int64_t *width, int64_t *height);
+int32_t ag_clipboard_image(uint8_t *pixels, int64_t length);
+int32_t ag_clipboard_write_image(int64_t width, int64_t height, const uint8_t *pixels, int64_t length);
+void ag_clipboard_release(void);
 
 int32_t ag_begin_frame(int64_t id);
 int32_t ag_begin_offscreen(int32_t width, int32_t height);

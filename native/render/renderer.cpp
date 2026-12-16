@@ -637,3 +637,39 @@ extern "C" int32_t ag_image_decode_rgba(const uint8_t *data, int64_t byte_count,
     return decode_image(data, byte_count, format, width, height, &decoded_width, &decoded_height,
                         pixels, pixel_count);
 }
+
+extern "C" int32_t ag_image_encode_png(int64_t width, int64_t height, const uint8_t *rgba,
+                                         int64_t byte_count, uint8_t **png_out, size_t *png_size_out)
+{
+    if (!rgba || !png_out || !png_size_out || width <= 0 || height <= 0 || width > 32767 || height > 32767 ||
+        width * height > 67108864 || byte_count != width * height * 4) return AG_INVALID;
+    *png_out = nullptr;
+    *png_size_out = 0;
+    BLImage image;
+    if (image.create(static_cast<int>(width), static_cast<int>(height), BL_FORMAT_PRGB32) != BL_SUCCESS)
+        return AG_RENDER;
+    BLImageData image_data;
+    if (image.get_data(&image_data) != BL_SUCCESS || !image_data.pixel_data) return AG_RENDER;
+    auto *destination = static_cast<uint8_t *>(image_data.pixel_data);
+    for (int64_t row = 0; row < height; ++row) {
+        uint8_t *line = destination + row * image_data.stride;
+        for (int64_t col = 0; col < width; ++col) {
+            const int64_t offset = (row * width + col) * 4;
+            const unsigned alpha = rgba[offset + 3];
+            line[col * 4] = static_cast<uint8_t>((unsigned(rgba[offset + 2]) * alpha + 127) / 255);
+            line[col * 4 + 1] = static_cast<uint8_t>((unsigned(rgba[offset + 1]) * alpha + 127) / 255);
+            line[col * 4 + 2] = static_cast<uint8_t>((unsigned(rgba[offset]) * alpha + 127) / 255);
+            line[col * 4 + 3] = static_cast<uint8_t>(alpha);
+        }
+    }
+    BLImageCodec codec;
+    if (codec.find_by_name("PNG") != BL_SUCCESS) return AG_UNSUPPORTED;
+    BLArray<uint8_t> encoded;
+    if (image.write_to_data(encoded, codec) != BL_SUCCESS || encoded.size() == 0) return AG_RENDER;
+    auto *copy = static_cast<uint8_t *>(std::malloc(encoded.size()));
+    if (!copy) return AG_IO;
+    std::memcpy(copy, encoded.data(), encoded.size());
+    *png_out = copy;
+    *png_size_out = encoded.size();
+    return 0;
+}

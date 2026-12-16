@@ -1,4 +1,5 @@
 use color
+use editor
 use error
 use event
 use geom
@@ -18,6 +19,11 @@ pub struct Node<M> {
     flow: Flow = Flow.Leaf
     children: [Node<M>] = []
     action: Action<M> = Action.None
+    bindings: [KeyBinding<M>] = []
+    scope: FocusScope? = none
+    editor_placeholder: str = ""
+    drag: DragContent? = none
+    drop: DragOperation? = none
 }
 
 struct WidgetBox {
@@ -41,6 +47,7 @@ enum Visual {
     Progress(f32)
     Badge(str, Variant)
     Surface(color.Color?, color.Color?, f32)
+    Editor(editor.State, editor.Appearance)
     Card(bool)
 }
 
@@ -55,6 +62,7 @@ enum Flow {
 
 enum Action<M> {
     None
+    Focus
     Press(M)
 }
 
@@ -415,6 +423,24 @@ pub struct TextArea {
 
 /// Maps multiline edits to messages containing the full new value.
 pub extern fn text_area<M>(value: str, on_change: fn(str) -> M, props: TextArea = TextArea {}) -> Node<M>
+
+/// Layout and accessibility options for an application-owned editor.
+pub struct EditorField {
+    pub key: str? = none
+    pub width: layout.Length = layout.Length.Auto
+    pub height: layout.Length = layout.Length.Auto
+    pub padding: geom.Insets = geom.Insets {}
+    pub margin: geom.Insets = geom.Insets {}
+    pub enabled: bool = true
+    pub visible: bool = true
+    pub label: str? = none
+    pub placeholder: str = ""
+}
+
+/// Displays an application-owned single-line or multiline editor and makes it a focus stop.
+pub fn editor_field<M>(state: editor.State, props: EditorField = EditorField {}, look: editor.Appearance = editor.Appearance {}) -> Node<M> {
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.Editor(state, look), action: Action.Focus, editor_placeholder: props.placeholder }
+}
 
 /// Optional number bounds and positive increment for stepping.
 pub struct NumberInput {
@@ -928,7 +954,9 @@ pub struct Keymap {
 }
 
 /// Routes matching keyboard shortcuts to messages within the subtree.
-pub extern fn keymap<M>(child: Node<M>, bindings: [KeyBinding<M>], props: Keymap = Keymap {}) -> Node<M>
+pub fn keymap<M>(child: Node<M>, bindings: [KeyBinding<M>], props: Keymap = Keymap {}) -> Node<M> {
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.Empty, flow: Flow.Overlay(layout.Align.Stretch, layout.Align.Stretch), children: [child], bindings: bindings }
+}
 
 /// Focus traversal options. Initial focus names a child key.
 pub struct FocusScope {
@@ -946,7 +974,9 @@ pub struct FocusScope {
 }
 
 /// Creates a keyboard focus traversal scope.
-pub extern fn focus_scope<M>(child: Node<M>, props: FocusScope = FocusScope {}) -> Node<M>
+pub fn focus_scope<M>(child: Node<M>, props: FocusScope = FocusScope {}) -> Node<M> {
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.Empty, flow: Flow.Overlay(layout.Align.Stretch, layout.Align.Stretch), children: [child], scope: Some(props) }
+}
 
 /// Drag operation settings.
 pub struct DragSource {
@@ -963,7 +993,9 @@ pub struct DragSource {
 }
 
 /// Makes the child a drag source with the given data.
-pub extern fn drag_source<M>(child: Node<M>, data: DragData, props: DragSource = DragSource {}) -> Node<M>
+pub fn drag_source<M>(child: Node<M>, data: DragData, props: DragSource = DragSource {}) -> Node<M> {
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.Empty, flow: Flow.Overlay(layout.Align.Stretch, layout.Align.Stretch), children: [child], drag: Some(DragContent { data: data, operation: props.operation }) }
+}
 
 /// Drop operation settings.
 pub struct DropTarget {
@@ -981,6 +1013,11 @@ pub struct DropTarget {
 
 /// Maps local or external data drops to optional messages.
 pub extern fn drop_target<M>(child: Node<M>, on_drop: fn(DragData) -> M?, props: DropTarget = DropTarget {}) -> Node<M>
+
+/// Makes the child a keyed destination for local drags and OS file drops.
+pub fn drop_zone<M>(child: Node<M>, key: str, props: DropTarget = DropTarget {}) -> Node<M> {
+    return Node<M> { box: WidgetBox { key: Some(key), label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.Empty, flow: Flow.Overlay(layout.Align.Stretch, layout.Align.Stretch), children: [child], drop: Some(props.operation) }
+}
 
 /// Animation options. A stable key associates the change with a previous node.
 pub struct Animate {
@@ -1010,6 +1047,56 @@ pub struct Frame<M> {
 struct HitLayout<M> {
     targets: [Target<M>]
     scrolls: [ScrollTarget]
+    shortcuts: [Shortcut<M>]
+    editors: [EditorTarget]
+    scopes: [FocusBoundary]
+    drags: [DragRegion]
+    drops: [DropRegion]
+}
+
+/// The payload and requested operation of a local drag.
+pub struct DragContent {
+    pub data: DragData
+    pub operation: DragOperation
+}
+
+/// Data released at a keyed drop zone.
+pub struct Drop {
+    pub key: str
+    pub position: geom.Point
+    pub content: DragContent
+}
+
+struct DragRegion {
+    bounds: geom.Rect
+    content: DragContent
+}
+
+struct DropRegion {
+    bounds: geom.Rect
+    key: str
+    operation: DragOperation
+}
+
+struct FocusBoundary {
+    start: i64
+    end: i64
+    trap: bool
+    initial_focus: str?
+}
+
+/// The arranged content area and IME caret of an editor field.
+pub struct EditorTarget {
+    identity: str
+    pub bounds: geom.Rect
+    pub caret: geom.Rect
+}
+
+struct Shortcut<M> {
+    bindings: [KeyBinding<M>]
+    start: i64
+    end: i64
+    root: bool
 }
 
 pub struct HitInfo {
@@ -1263,6 +1350,7 @@ fn intrinsic(visual: Visual, size: geom.Size, theme: style.Theme, target: str, k
             return Ok(geom.Size { w: label_size.w + 48.0, h: maximum(28.0, label_size.h + 8.0) })
         }
         Visual.Progress(_) => return Ok(geom.Size { w: 96.0, h: 10.0 })
+        Visual.Editor(_, look) => return Ok(geom.Size { w: 160.0, h: look.line_height })
         Visual.Divider(axis, thickness) => return Ok(size_on(axis, main_size(size, axis), thickness))
         Visual.Image(source, _) => return Ok(geom.Size { w: f32(img.width(source)), h: f32(img.height(source)) })
         _ => return Ok(geom.Size {})
@@ -1765,6 +1853,10 @@ fn paint_visual(scene: mut gfx.Scene, visual: Visual, bounds: geom.Rect, area: g
             }
             paint_rect(scene, bounds, radius, palette.surface)
         }
+        Visual.Editor(_, _) => {
+            paint_rect(scene, bounds, radius, palette.border)
+            paint_rect(scene, geom.inset(bounds, geom.uniform_insets(1.0)), maximum(0.0, radius - 1.0), palette.surface)
+        }
         Visual.Empty => {}
     }
 }
@@ -1797,20 +1889,54 @@ fn stored_offset(offsets: [ScrollOffset], target: str, limit: f32) -> f32 {
     return 0.0
 }
 
-fn visit<M>(item: Measured<M>, allocation: geom.Rect, clip: geom.Rect, path: str, enabled: bool, scene: mut gfx.Scene, hits: mut HitLayout<M>, options: FrameOptions) {
+fn visit<M>(item: Measured<M>, allocation: geom.Rect, clip: geom.Rect, path: str, enabled: bool, scene: mut gfx.Scene, hits: mut HitLayout<M>, options: FrameOptions) -> Result<(), error.GuiError> {
     let node = item.node
     if not node.box.visible {
-        return
+        return Ok(())
     }
     let bounds = geom.inset(allocation, node.box.margin)
-    let hit = geom.intersection(bounds, clip) ?? return
+    let hit = geom.intersection(bounds, clip) ?? return Ok(())
     let area = geom.inset(bounds, node.box.padding)
     let active = enabled and node.box.enabled
     let target = identity(node.box.key, path)
     if node.box.key != none or actionable<M>(node.action) {
         hits.targets.push(Target<M> { identity: target, key: node.box.key, bounds: bounds, info: HitInfo { bounds: hit, label: label_for(node.box, node.visual), enabled: active }, action: node.action })
     }
-    paint_visual(scene, node.visual, bounds, area, options.theme, active, active and (options.focus ?? "") == target)
+    if active {
+        match node.drag {
+            Some(content) => hits.drags.push(DragRegion { bounds: hit, content: content })
+            none => {}
+        }
+        match node.drop {
+            Some(operation) => hits.drops.push(DropRegion { bounds: hit, key: node.box.key ?? "", operation: operation })
+            none => {}
+        }
+    }
+    let focused = active and (options.focus ?? "") == target
+    paint_visual(scene, node.visual, bounds, area, options.theme, active, focused)
+    match node.visual {
+        Visual.Editor(state, look) => {
+            let mut themed = look
+            if themed.font.family == none {
+                themed.font.family = options.theme.typography.family
+            }
+            if themed.font.color == none {
+                themed.font.color = Some(if active {
+                    options.theme.palette.text
+                } else {
+                    options.theme.palette.muted_text
+                })
+            }
+            let caret = editor.draw(state, scene, area, focused, themed)?
+            if editor.value(state) == "" and (not focused or editor.preedit(state) == "") and node.editor_placeholder != "" {
+                paint_label(scene, node.editor_placeholder, area, options.theme, themed.font.size, options.theme.palette.muted_text)
+            }
+            if active {
+                hits.editors.push(EditorTarget { identity: target, bounds: area, caret: caret })
+            }
+        }
+        _ => {}
+    }
     let rectangles: [geom.Rect] = match node.flow {
         Flow.Leaf => []
         Flow.Linear(axis, gap, align, justify) => arrange_linear<M>(item.children, area, axis, gap, align, justify)
@@ -1824,7 +1950,7 @@ fn visit<M>(item: Measured<M>, allocation: geom.Rect, clip: geom.Rect, path: str
             slots
         }
         Flow.Scroll(axis, show_bar) => {
-            let visible = geom.intersection(area, clip) ?? return
+            let visible = geom.intersection(area, clip) ?? return Ok(())
             let child = item.children[0]
             let viewport = main_size(size_of(area), axis)
             let length = maximum(viewport, main_size(child.size, axis))
@@ -1833,21 +1959,32 @@ fn visit<M>(item: Measured<M>, allocation: geom.Rect, clip: geom.Rect, path: str
             let offset = stored_offset(options.offsets, target, limit)
             hits.scrolls.push(ScrollTarget { identity: target, bounds: visible, axis: axis, offset: offset, limit: limit })
             gfx.push_clip(scene, visible)
-            visit<M>(child, along(area, axis, 0.0 - offset, 0.0, length, depth), visible, "{path}/0", active, scene, hits, options)
+            visit<M>(child, along(area, axis, 0.0 - offset, 0.0, length, depth), visible, "{path}/0", active, scene, hits, options)?
             if show_bar and limit > 0.0 {
                 let thumb = maximum(8.0, viewport * viewport / length)
                 let position = (viewport - thumb) * offset / limit
                 paint_rect(scene, along(area, axis, position, maximum(0.0, depth - 4.0), thumb, 4.0), 2.0, options.theme.palette.border)
             }
             gfx.pop_clip(scene)
-            return
+            return Ok(())
         }
     }
     let mut index: i64 = 0
+    let first = hits.targets.len
     for child in item.children {
-        visit<M>(child, rectangles[index], clip, "{path}/{index}", active, scene, hits, options)
+        visit<M>(child, rectangles[index], clip, "{path}/{index}", active, scene, hits, options)?
         index += 1
     }
+    if active and node.bindings.len > 0 {
+        hits.shortcuts.push(Shortcut<M> { bindings: node.bindings, start: first, end: hits.targets.len, root: path == "path:0" })
+    }
+    if active {
+        match node.scope {
+            Some(scope) => hits.scopes.push(FocusBoundary { start: first, end: hits.targets.len, trap: scope.trap, initial_focus: scope.initial_focus })
+            none => {}
+        }
+    }
+    return Ok(())
 }
 
 /// Arranges and records a declarative view using logical coordinates.
@@ -1865,10 +2002,10 @@ pub fn compose_again<M>(node: Node<M>, size: geom.Size, theme: style.Theme, focu
     let mut history = Measurements { previous: cached, current: [], computed: 0 }
     let measured = measure<M>(node, size_of(bounds), theme, "path:0", history)?
     let mut scene = gfx.scene()
-    let mut hits = HitLayout<M> { targets: [], scrolls: [] }
+    let mut hits = HitLayout<M> { targets: [], scrolls: [], shortcuts: [], editors: [], scopes: [], drags: [], drops: [] }
     paint_rect(scene, bounds, 0.0, theme.palette.background)
     let area = aligned<M>(measured, bounds, layout.Align.Stretch, layout.Align.Stretch)
-    visit<M>(measured, area, bounds, "path:0", true, scene, hits, FrameOptions { theme: theme, focus: focus, offsets: offsets })
+    visit<M>(measured, area, bounds, "path:0", true, scene, hits, FrameOptions { theme: theme, focus: focus, offsets: offsets })?
     return Ok(Frame<M> { scene: scene, text_measurements: history.computed, layout: hits, measurements: history.current })
 }
 
@@ -1896,6 +2033,51 @@ pub fn focus_key<M>(frame: Frame<M>, key: str) -> str? {
     return none
 }
 
+/// Returns the geometry of an enabled editor with the supplied widget key.
+pub fn find_editor<M>(frame: Frame<M>, key: str) -> EditorTarget? {
+    let target = focus_key<M>(frame, key) ?? return none
+    for field in frame.layout.editors {
+        if field.identity == target {
+            return Some(field)
+        }
+    }
+    return none
+}
+
+/// Returns the topmost drag source covering this position.
+pub fn drag_at<M>(frame: Frame<M>, position: geom.Point) -> DragContent? {
+    let mut index = i64(frame.layout.drags.len) - 1
+    while index >= 0 {
+        let source = frame.layout.drags[index]
+        if geom.contains(source.bounds, position) {
+            return Some(source.content)
+        }
+        index -= 1
+    }
+    return none
+}
+
+/// Resolves a release to the topmost drop zone covering this position.
+pub fn drop_at<M>(frame: Frame<M>, position: geom.Point, content: DragContent) -> Drop? {
+    let mut index = i64(frame.layout.drops.len) - 1
+    while index >= 0 {
+        let zone = frame.layout.drops[index]
+        if geom.contains(zone.bounds, position) {
+            let accepts = match (zone.operation, content.operation) {
+                (DragOperation.Copy, DragOperation.Copy) => true
+                (DragOperation.Move, DragOperation.Move) => true
+                (DragOperation.Link, DragOperation.Link) => true
+                _ => false
+            }
+            if accepts {
+                return Some(Drop { key: zone.key, position: position, content: content })
+            }
+        }
+        index -= 1
+    }
+    return none
+}
+
 fn focused_target<M>(frame: Frame<M>, focus: str?) -> Target<M>? {
     let identity = focus ?? return none
     for target in frame.layout.targets {
@@ -1913,12 +2095,101 @@ fn actionable<M>(action: Action<M>) -> bool {
     }
 }
 
+/// Resolves a focus scope's initial key to an enabled widget inside that scope.
+pub fn initial_focus<M>(frame: Frame<M>) -> str? {
+    for scope in frame.layout.scopes {
+        match scope.initial_focus {
+            Some(key) => {
+                let mut index = scope.start
+                while index < scope.end {
+                    let target = frame.layout.targets[index]
+                    if target.key == Some(key) and target.info.enabled and actionable<M>(target.action) {
+                        return Some(target.identity)
+                    }
+                    index += 1
+                }
+            }
+            none => {}
+        }
+    }
+    return none
+}
+
+fn tab_boundary<M>(frame: Frame<M>, focus: str?) -> FocusBoundary {
+    let mut index = 0
+    for target in frame.layout.targets {
+        if Some(target.identity) == focus and target.info.enabled {
+            for scope in frame.layout.scopes {
+                if scope.trap and index >= scope.start and index < scope.end {
+                    return scope
+                }
+            }
+        }
+        index += 1
+    }
+    return FocusBoundary { start: 0, end: frame.layout.targets.len, trap: false, initial_focus: none }
+}
+
+/// Traverses enabled actionable widgets in layout order, wrapping at the ends.
+pub fn next_focus<M>(frame: Frame<M>, focus: str?, backwards: bool) -> str? {
+    let mut order: [str] = []
+    let mut current = -1
+    let scope = tab_boundary<M>(frame, focus)
+    let mut index = scope.start
+    while index < scope.end {
+        let target = frame.layout.targets[index]
+        if target.info.enabled and actionable<M>(target.action) {
+            if target.identity == (focus ?? "") {
+                current = order.len
+            }
+            order.push(target.identity)
+        }
+        index += 1
+    }
+    if order.len == 0 {
+        return none
+    }
+    if backwards {
+        if current <= 0 {
+            return Some(order[order.len - 1])
+        }
+        return Some(order[current - 1])
+    }
+    return Some(order[(current + 1) % order.len])
+}
+
+/// Returns the innermost matching binding for the focused subtree.
+pub fn shortcut<M>(frame: Frame<M>, focus: str?, key: event.KeyEvent) -> M? {
+    let mut current = -1
+    let target = focus ?? ""
+    let mut index = 0
+    for item in frame.layout.targets {
+        if item.identity == target and item.info.enabled {
+            current = index
+        }
+        index += 1
+    }
+    for scope in frame.layout.shortcuts {
+        if scope.root or current >= scope.start and current < scope.end {
+            for binding in scope.bindings {
+                let expected = binding.modifiers
+                let actual = key.modifiers
+                if event.same_key(binding.key, key.key) and expected.shift == actual.shift and expected.control == actual.control and expected.alt == actual.alt and expected.super == actual.super {
+                    return Some(binding.message)
+                }
+            }
+        }
+    }
+    return none
+}
+
 fn activate<M>(target: Target<M>) -> Interaction<M>? {
     if not target.info.enabled {
         return none
     }
     return match target.action {
         Action.None => none
+        Action.Focus => Some(Interaction<M> { focus: target.identity, messages: [] })
         Action.Press(message) => Some(Interaction<M> { focus: target.identity, messages: [message] })
     }
 }

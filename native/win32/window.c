@@ -2,9 +2,13 @@
 #define _WIN32_WINNT 0x0A00
 #include <windows.h>
 #include <windowsx.h>
+#include <imm.h>
+#include <shellapi.h>
 #include "backend.h"
 #include <limits.h>
+#include <math.h>
 #include <stdlib.h>
+#include <string.h>
 
 static const wchar_t window_class[] = L"AvocetGUI.Window";
 
@@ -22,6 +26,10 @@ struct win_window {
     DWORD style;
     WINDOWPLACEMENT placement;
     bool ready, inside, dragging;
+    bool composing, cursor_hidden;
+    wchar_t surrogate;
+    HCURSOR cursor;
+    double gesture_zoom, gesture_angle;
 };
 
 struct win_event_run {
@@ -140,6 +148,185 @@ static void paint(struct ag_window *w, HWND hwnd)
     EndPaint(hwnd, &paint_info);
 }
 
+
+static char *utf8_from_wide(const wchar_t *text, int units, int *length)
+{
+    int bytes = units ? WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text, units, NULL, 0, NULL, NULL) : 0;
+    if (units && !bytes) return NULL;
+    char *result = malloc((size_t)bytes + 1);
+    if (!result) return NULL;
+    if (bytes && !WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text, units, result, bytes, NULL, NULL)) {
+        free(result);
+        return NULL;
+    }
+    result[bytes] = '\0';
+    *length = bytes;
+    return result;
+}
+
+static void emit_character(struct ag_window *w, uint32_t cp)
+{
+    if (cp < 32 || (cp >= 0x7F && cp <= 0x9F) || (cp >= 0xD800 && cp <= 0xDFFF) || cp > 0x10FFFF) return;
+    wchar_t units[2];
+    int count = 1;
+    if (cp > 0xFFFF) {
+        cp -= 0x10000;
+        units[0] = (wchar_t)(0xD800 | (cp >> 10));
+        units[1] = (wchar_t)(0xDC00 | (cp & 0x3FF));
+        count = 2;
+    } else {
+        units[0] = (wchar_t)cp;
+    }
+    char buffer[4];
+    int length = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, units, count, buffer, sizeof buffer, NULL, NULL);
+    if (length > 0) ag_payload((struct ag_event){ .window = w->id, .kind = AG_TEXT_INPUT }, buffer, (size_t)length);
+}
+
+static void emit_utf16_unit(struct ag_window *w, wchar_t unit)
+{
+    struct win_window *win = state(w);
+    if (unit >= 0xD800 && unit <= 0xDBFF) {
+        win->surrogate = unit;
+        return;
+    }
+    uint32_t cp = unit;
+    if (win->surrogate && unit >= 0xDC00 && unit <= 0xDFFF)
+        cp = 0x10000 + (((uint32_t)win->surrogate - 0xD800) << 10) + (unit - 0xDC00);
+    win->surrogate = 0;
+    emit_character(w, cp);
+}
+
+static void composition_part(struct ag_window *w, HIMC context, DWORD part)
+{
+    LONG bytes = ImmGetCompositionStringW(context, part, NULL, 0);
+    if (bytes < 0 || bytes % sizeof(wchar_t) != 0) return;
+    wchar_t *wide_text = malloc((size_t)bytes + sizeof *wide_text);
+    if (!wide_text) return;
+    if (bytes && ImmGetCompositionStringW(context, part, wide_text, bytes) != bytes) {
+        free(wide_text);
+        return;
+    }
+    int units = bytes / sizeof *wide_text;
+    int length = 0;
+    char *utf8 = utf8_from_wide(wide_text, units, &length);
+    if (utf8) {
+        struct ag_event event = { .window = w->id, .kind = AG_IME_COMMIT };
+        if (part == GCS_COMPSTR) {
+            LONG position = ImmGetCompositionStringW(context, GCS_CURSORPOS, NULL, 0);
+            event.kind = AG_IME_UPDATE;
+            event.code = event.action = -1;
+            if (position >= 0 && position <= units) {
+                if (position > 0 && position < units && wide_text[position] >= 0xDC00 && wide_text[position] <= 0xDFFF)
+                    --position;
+                int cursor = position ? WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide_text, position, NULL, 0, NULL, NULL) : 0;
+                event.code = event.action = cursor;
+            }
+            state(w)->composing = true;
+        } else {
+            state(w)->composing = false;
+        }
+        ag_payload(event, utf8, (size_t)length);
+        free(utf8);
+    }
+    free(wide_text);
+}
+
+static void drop_files(struct ag_window *w, HDROP drop)
+{
+    POINT point = {0};
+    DragQueryPoint(drop, &point);
+    UINT count = DragQueryFileW(drop, 0xFFFFFFFF, NULL, 0);
+    char *paths = NULL;
+    size_t size = 0;
+    int32_t collected = 0;
+    for (UINT i = 0; i < count; ++i) {
+        UINT units = DragQueryFileW(drop, i, NULL, 0);
+        if (!units || units >= INT_MAX) continue;
+        wchar_t *path = malloc(((size_t)units + 1) * sizeof *path);
+        if (!path) break;
+        int length;
+        char *utf8 = DragQueryFileW(drop, i, path, units + 1) == units ? utf8_from_wide(path, (int)units, &length) : NULL;
+        free(path);
+        if (!utf8) continue;
+        if ((size_t)length >= SIZE_MAX - size || collected == INT32_MAX) {
+            free(utf8);
+            break;
+        }
+        size_t next = size + (size_t)length + 1;
+        char *grown = realloc(paths, next);
+        if (!grown) {
+            free(utf8);
+            break;
+        }
+        paths = grown;
+        memcpy(paths + size, utf8, (size_t)length + 1);
+        size = next;
+        ++collected;
+        free(utf8);
+    }
+    DragFinish(drop);
+    if (collected) ag_payload((struct ag_event){ .window = w->id, .kind = AG_FILES_DROPPED, .code = collected,
+        .x = point.x / w->scale, .y = point.y / w->scale }, paths, size);
+    free(paths);
+}
+
+static bool extended_pointer(struct ag_window *w, HWND hwnd, UINT msg, WPARAM wp)
+{
+    UINT pointer_id = GET_POINTERID_WPARAM(wp);
+    POINTER_INFO info;
+    if (!GetPointerInfo(pointer_id, &info) || (info.pointerType != PT_TOUCH && info.pointerType != PT_PEN))
+        return false;
+    POINT point = info.ptPixelLocation;
+    ScreenToClient(hwnd, &point);
+    int action = msg == WM_POINTERCAPTURECHANGED || (info.pointerFlags & POINTER_FLAG_CANCELED) ? AG_POINTER_CANCEL :
+                 msg == WM_POINTERDOWN ? AG_POINTER_DOWN : msg == WM_POINTERUP ? AG_POINTER_UP : AG_POINTER_MOVE;
+    float pressure = -1.0f;
+    if (info.pointerType == PT_PEN) {
+        POINTER_PEN_INFO pen;
+        if (GetPointerPenInfo(pointer_id, &pen) && (pen.penMask & PEN_MASK_PRESSURE))
+            pressure = pen.pressure / 1024.0f;
+    } else {
+        POINTER_TOUCH_INFO touch;
+        if (GetPointerTouchInfo(pointer_id, &touch) && (touch.touchMask & TOUCH_MASK_PRESSURE))
+            pressure = touch.pressure / 1024.0f;
+    }
+    ag_input(w, AG_POINTER, action, action == AG_POINTER_DOWN || action == AG_POINTER_UP ? AG_PRIMARY : 0,
+        modifiers(), (int)pointer_id, point.x / w->scale, point.y / w->scale, pressure, info.pointerType == PT_TOUCH ? 1 : 2);
+    return true;
+}
+
+static bool emit_gesture(struct ag_window *w, HWND hwnd, LPARAM lp)
+{
+    GESTUREINFO info = { .cbSize = sizeof info };
+    if (!GetGestureInfo((HGESTUREINFO)lp, &info)) return false;
+    struct win_window *win = state(w);
+    float zoom = 1.0f, rotation = 0.0f;
+    if (info.dwID == GID_ZOOM) {
+        double distance = (double)(uint32_t)info.ullArguments;
+        if (!(info.dwFlags & GF_BEGIN) && win->gesture_zoom > 0 && distance > 0)
+            zoom = (float)(distance / win->gesture_zoom);
+        win->gesture_zoom = distance;
+    } else if (info.dwID == GID_ROTATE) {
+        double angle = GID_ROTATE_ANGLE_FROM_ARGUMENT(LOWORD(info.ullArguments));
+        if (!(info.dwFlags & GF_BEGIN)) {
+            double difference = angle - win->gesture_angle;
+            if (difference > 3.14159265) difference -= 6.28318530;
+            if (difference < -3.14159265) difference += 6.28318530;
+            rotation = (float)difference;
+        }
+        win->gesture_angle = angle;
+    } else {
+        return false;
+    }
+    if (zoom != 1.0f || rotation != 0.0f) {
+        POINT point = { info.ptsLocation.x, info.ptsLocation.y };
+        ScreenToClient(hwnd, &point);
+        ag_input(w, AG_GESTURE, 0, 0, 0, 0, point.x / w->scale, point.y / w->scale, zoom, rotation);
+    }
+    CloseGestureInfoHandle((HGESTUREINFO)lp);
+    return true;
+}
+
 static LRESULT handle_window_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     struct ag_window *w = (void *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
@@ -180,7 +367,63 @@ static LRESULT handle_window_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_SETFOCUS:
     case WM_KILLFOCUS:
+        if (msg == WM_KILLFOCUS) {
+            win->surrogate = 0;
+            if (win->composing) ag_emit(w, AG_IME_CANCEL, 0, 0);
+            win->composing = false;
+        }
         ag_focus(w, msg == WM_SETFOCUS);
+        break;
+    case WM_SETCURSOR:
+        if (LOWORD(lp) == HTCLIENT && (win->cursor || win->cursor_hidden)) {
+            SetCursor(win->cursor_hidden ? NULL : win->cursor);
+            return TRUE;
+        }
+        break;
+    case WM_CHAR:
+        emit_utf16_unit(w, (wchar_t)wp);
+        return 0;
+    case WM_UNICHAR:
+        if (wp == UNICODE_NOCHAR) return TRUE;
+        win->surrogate = 0;
+        emit_character(w, (uint32_t)wp);
+        return 0;
+    case WM_IME_SETCONTEXT:
+        return DefWindowProcW(hwnd, msg, wp, lp & ~(LPARAM)ISC_SHOWUICOMPOSITIONWINDOW);
+    case WM_IME_STARTCOMPOSITION:
+        win->composing = true;
+        ag_emit(w, AG_IME_START, 0, 0);
+        return 0;
+    case WM_IME_COMPOSITION: {
+        HIMC context = ImmGetContext(hwnd);
+        if (context) {
+            if (lp & GCS_RESULTSTR) composition_part(w, context, GCS_RESULTSTR);
+            if (lp & (GCS_COMPSTR | GCS_CURSORPOS)) composition_part(w, context, GCS_COMPSTR);
+            ImmReleaseContext(hwnd, context);
+        }
+        if (lp == 0 && win->composing) {
+            ag_emit(w, AG_IME_CANCEL, 0, 0);
+            win->composing = false;
+        }
+        return 0;
+    }
+    case WM_IME_ENDCOMPOSITION:
+        if (win->composing) ag_emit(w, AG_IME_CANCEL, 0, 0);
+        win->composing = false;
+        return 0;
+    case WM_DROPFILES:
+        drop_files(w, (HDROP)wp);
+        return 0;
+    case WM_POINTERDOWN: case WM_POINTERUP: case WM_POINTERUPDATE: case WM_POINTERCAPTURECHANGED:
+        if (extended_pointer(w, hwnd, msg, wp)) return 0;
+        break;
+    case WM_GESTURENOTIFY: {
+        GESTURECONFIG config[] = { { GID_ZOOM, GC_ZOOM, 0 }, { GID_ROTATE, GC_ROTATE, 0 } };
+        SetGestureConfig(hwnd, 0, 2, config, sizeof config[0]);
+        break;
+    }
+    case WM_GESTURE:
+        if (emit_gesture(w, hwnd, lp)) return 0;
         break;
     case WM_SIZE:
         if (wp != SIZE_MINIMIZED && LOWORD(lp) && HIWORD(lp))
@@ -362,6 +605,7 @@ static int open_win32(struct ag_window *w, const char *title)
     int rc = handle ? size_win32(w, w->width, w->height) : AG_UNAVAILABLE;
     if (rc == 0 && fullscreen) rc = fullscreen_win32(w, true);
     if (rc == 0) {
+        DragAcceptFiles(handle, TRUE);
         if (w->visible) ShowWindow(handle, SW_SHOW);
         w->focused = GetFocus() == handle;
         RECT rect;
@@ -503,8 +747,46 @@ static int present_win32(struct ag_window *w)
     return InvalidateRect(state(w)->handle, NULL, FALSE) ? 0 : AG_IO;
 }
 
+static int cursor_win32(struct ag_window *w, int32_t cursor)
+{
+    static const int ids[] = { 32512, 32649, 32513, 32515, 32646, 32644, 32645, 32642, 32643, 32648, 32514 };
+    struct win_window *win = state(w);
+    bool hidden = cursor == AG_CURSOR_HIDDEN;
+    HCURSOR handle = hidden ? NULL : LoadCursorW(NULL, MAKEINTRESOURCEW(ids[cursor]));
+    if (!hidden && !handle) return AG_UNAVAILABLE;
+    win->cursor = handle;
+    win->cursor_hidden = hidden;
+    POINT point;
+    if (GetCursorPos(&point) && WindowFromPoint(point) == win->handle) {
+        RECT client;
+        if (ScreenToClient(win->handle, &point) && GetClientRect(win->handle, &client) && PtInRect(&client, point))
+            SetCursor(handle);
+    }
+    return 0;
+}
+
+static int ime_area_win32(struct ag_window *w, float x, float y, float width, float height)
+{
+    HWND hwnd = state(w)->handle;
+    HIMC context = ImmGetContext(hwnd);
+    if (!context) return AG_UNSUPPORTED;
+    if (width == 0 && height == 0) {
+        ImmNotifyIME(context, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
+        ImmReleaseContext(hwnd, context);
+        return 0;
+    }
+    RECT rect = { (LONG)(x * w->scale), (LONG)(y * w->scale),
+                  (LONG)((x + width) * w->scale), (LONG)((y + height) * w->scale) };
+    COMPOSITIONFORM composition = { .dwStyle = CFS_POINT, .ptCurrentPos = {rect.left, rect.top} };
+    CANDIDATEFORM candidate = { .dwStyle = CFS_EXCLUDE, .ptCurrentPos = {rect.left, rect.bottom}, .rcArea = rect };
+    bool success = ImmSetCompositionWindow(context, &composition) != 0;
+    ImmSetCandidateWindow(context, &candidate);
+    ImmReleaseContext(hwnd, context);
+    return success ? 0 : AG_UNAVAILABLE;
+}
+
 const struct ag_backend ag_win32 = {
     connect_win32, open_win32, close_win32, title_win32, size_win32, position_win32,
     fullscreen_win32, minimize_win32, show_win32, pump_win32, present_win32,
-    begin_event_run_win32, end_event_run_win32
+    begin_event_run_win32, end_event_run_win32, cursor_win32, ime_area_win32
 };

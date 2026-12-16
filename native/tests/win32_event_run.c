@@ -1,8 +1,12 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <shellapi.h>
+#include <shlobj.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include "avogui.h"
+#include "../render/renderer.h"
 
 static const wchar_t title[] = L"Avocet GUI event run test";
 static const UINT simulate_sizing = WM_APP + 1;
@@ -83,6 +87,59 @@ int main(void)
     ag_end_event_run();
     check(cancelled && !in_sizing, "ending the run did not unwind the sizing message");
     check(ag_next_event(0).kind == 0, "duplicate resize or redraw after the run");
+
+    check(PostMessageW(window, WM_CHAR, 0xD83D, 0), "could not post a high surrogate");
+    check(PostMessageW(window, WM_CHAR, 0xDE00, 0), "could not post a low surrogate");
+    check(PostMessageW(window, WM_CHAR, 0xAC00, 0), "could not post a Hangul syllable");
+    check(ag_next_event(0).kind == AG_TEXT_INPUT, "missing supplementary character event");
+    check(ag_event_data(0) && strcmp(ag_event_data(0), "\xF0\x9F\x98\x80") == 0, "invalid surrogate conversion");
+    check(ag_next_event(0).kind == AG_TEXT_INPUT, "missing Hangul text event");
+    check(ag_event_data(0) && strcmp(ag_event_data(0), "\xEA\xB0\x80") == 0, "invalid Hangul conversion");
+    check(ag_next_event(0).kind == 0 && ag_event_data(0) == NULL, "event data survived its queue item");
+
+    const wchar_t paths[] = L"C:\\first.txt\0C:\\\uD55C\uAE00.txt\0";
+    HGLOBAL drop = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, sizeof(DROPFILES) + sizeof paths);
+    check(drop != NULL, "could not allocate a test file drop");
+    DROPFILES *header = GlobalLock(drop);
+    check(header != NULL, "could not lock a test file drop");
+    header->pFiles = sizeof *header;
+    header->fWide = TRUE;
+    memcpy(header + 1, paths, sizeof paths);
+    GlobalUnlock(drop);
+    check(PostMessageW(window, WM_DROPFILES, (WPARAM)drop, 0), "could not post a file drop");
+    item = ag_next_event(0);
+    check(item.kind == AG_FILES_DROPPED && item.code == 2, "missing the two dropped paths");
+    const char *first = ag_event_data(0);
+    check(first && strcmp(first, "C:\\first.txt") == 0, "invalid first dropped path");
+    const char *second = ag_event_data((int64_t)strlen(first) + 1);
+    check(second && strcmp(second, "C:\\\xED\x95\x9C\xEA\xB8\x80.txt") == 0, "invalid UTF-8 dropped path");
+    check(ag_next_event(0).kind == 0 && ag_event_data(0) == NULL, "file drop data survived its queue item");
+
+    check(ag_set_cursor(id, AG_CURSOR_TEXT) == 0, "could not set text cursor");
+    check(ag_set_cursor(id, AG_CURSOR_HIDDEN) == 0, "could not hide cursor");
+    check(ag_set_cursor(id, AG_CURSOR_DEFAULT) == 0, "could not restore default cursor");
+    check(ag_set_cursor(id, 999) == AG_INVALID, "invalid cursor was accepted");
+    int32_t ime_rc = ag_set_ime_area(id, 24.0f, 36.0f, 2.0f, 20.0f);
+    check(ime_rc == 0 || ime_rc == AG_UNSUPPORTED, "unexpected IME area error");
+    ime_rc = ag_set_ime_area(id, 0.0f, 0.0f, 0.0f, 0.0f);
+    check(ime_rc == 0 || ime_rc == AG_UNSUPPORTED, "unexpected IME clear error");
+
+    const uint8_t sample_rgba[16] = {
+        42, 98, 195, 255, 232, 158, 72, 255,
+        74, 147, 84, 255, 251, 231, 167, 255
+    };
+    uint8_t *png_bytes = NULL;
+    size_t png_size = 0;
+    check(ag_image_encode_png(2, 2, sample_rgba, sizeof sample_rgba, &png_bytes, &png_size) == 0 && png_bytes && png_size > 8,
+          "PNG encoding failed");
+    int64_t dec_w = 0, dec_h = 0;
+    check(ag_image_dimensions(png_bytes, (int64_t)png_size, AG_IMAGE_PNG, 0, 0, &dec_w, &dec_h) == 0 &&
+          dec_w == 2 && dec_h == 2, "PNG dimensions mismatch");
+    uint8_t decoded_rgba[16] = {0};
+    check(ag_image_decode_rgba(png_bytes, (int64_t)png_size, AG_IMAGE_PNG, 2, 2, decoded_rgba, sizeof decoded_rgba) == 0,
+          "PNG decoding failed");
+    check(memcmp(sample_rgba, decoded_rgba, sizeof sample_rgba) == 0, "PNG roundtrip pixels mismatch");
+    free(png_bytes);
 
     check(ag_begin_event_run() == 0, "could not start a second run");
     resized = CreateEventW(NULL, TRUE, FALSE, NULL);

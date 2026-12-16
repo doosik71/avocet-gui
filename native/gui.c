@@ -7,12 +7,15 @@
 struct event_node {
     struct ag_event value;
     struct event_node *next;
+    size_t length;
+    char bytes[];
 };
 
 static const struct ag_backend *backend;
 static struct ag_window *windows;
 static int64_t next_id = 1;
 static struct event_node *head, *tail;
+static struct event_node *delivered;
 static bool event_allocation_failed;
 static bool event_run_active;
 static uint32_t *offscreen_frame;
@@ -35,6 +38,11 @@ static bool connect_display(void)
     return backend != NULL;
 }
 
+const struct ag_backend *ag_active_backend(void)
+{
+    return connect_display() ? backend : NULL;
+}
+
 static struct ag_window *find_window(int64_t id)
 {
     for (struct ag_window *w = windows; w; w = w->next) {
@@ -51,6 +59,24 @@ int32_t ag_request_redraw(int64_t id)
     return 0;
 }
 
+int32_t ag_set_cursor(int64_t id, int32_t cursor)
+{
+    struct ag_window *w = find_window(id);
+    if (!w) return AG_CLOSED;
+    if (cursor < AG_CURSOR_DEFAULT || cursor > AG_CURSOR_HIDDEN) return AG_INVALID;
+    return backend->cursor ? backend->cursor(w, cursor) : AG_UNSUPPORTED;
+}
+
+int32_t ag_set_ime_area(int64_t id, float x, float y, float width, float height)
+{
+    struct ag_window *w = find_window(id);
+    if (!w) return AG_CLOSED;
+    if (!isfinite(x) || !isfinite(y) || !isfinite(width) || !isfinite(height) ||
+        width < 0 || height < 0 || fabsf(x) > 32767 || fabsf(y) > 32767 ||
+        width > 32767 || height > 32767) return AG_INVALID;
+    return backend->ime_area ? backend->ime_area(w, x, y, width, height) : AG_UNSUPPORTED;
+}
+
 #ifndef _WIN32
 int32_t ag_system_dark(void)
 {
@@ -59,18 +85,29 @@ int32_t ag_system_dark(void)
 }
 #endif
 
-void ag_input(struct ag_window *w, int kind, int action, int code, int modifiers,
-              int raw_key, float x, float y, float dx, float dy)
+void ag_payload(struct ag_event event, const char *bytes, size_t length)
 {
-    struct event_node *node = malloc(sizeof *node);
+    if (length > SIZE_MAX - sizeof(struct event_node) - 1) {
+        event_allocation_failed = true;
+        return;
+    }
+    struct event_node *node = malloc(sizeof *node + length + 1);
     if (!node) {
         event_allocation_failed = true;
         return;
     }
-    *node = (struct event_node){ .value = { w->id, kind, action, code, modifiers, raw_key, x, y, dx, dy } };
+    *node = (struct event_node){ .value = event, .length = length };
+    if (length) memcpy(node->bytes, bytes, length);
+    node->bytes[length] = '\0';
     if (tail) tail->next = node;
     else head = node;
     tail = node;
+}
+
+void ag_input(struct ag_window *w, int kind, int action, int code, int modifiers,
+              int raw_key, float x, float y, float dx, float dy)
+{
+    ag_payload((struct ag_event){ w->id, kind, action, code, modifiers, raw_key, x, y, dx, dy }, NULL, 0);
 }
 
 void ag_emit(struct ag_window *w, int kind, float x, float y)
@@ -226,6 +263,8 @@ float ag_scale_factor(int64_t id)
 
 static struct ag_event next_event(int64_t timeout_ms)
 {
+    free(delivered);
+    delivered = NULL;
     if (!head && !event_allocation_failed) {
         if (!connect_display()) return (struct ag_event){ .kind = AG_UNAVAILABLE };
         int rc = backend->pump(timeout_ms);
@@ -236,7 +275,8 @@ static struct ag_event next_event(int64_t timeout_ms)
         struct ag_event result = node->value;
         head = node->next;
         if (!head) tail = NULL;
-        free(node);
+        if (node->length) delivered = node;
+        else free(node);
         return result;
     }
     if (event_allocation_failed) {
@@ -244,6 +284,12 @@ static struct ag_event next_event(int64_t timeout_ms)
         return (struct ag_event){ .kind = AG_UNAVAILABLE };
     }
     return (struct ag_event){ 0 };
+}
+
+const char *ag_event_data(int64_t offset)
+{
+    if (offset < 0 || !delivered || (uint64_t)offset >= delivered->length) return NULL;
+    return delivered->bytes + offset;
 }
 
 struct ag_event ag_next_event(int64_t timeout_ms)
@@ -274,6 +320,8 @@ void ag_end_event_run(void)
 {
     if (!event_run_active) return;
     if (backend->end_event_run) backend->end_event_run();
+    free(delivered);
+    delivered = NULL;
     event_run_active = false;
 }
 
