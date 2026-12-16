@@ -135,10 +135,10 @@ README의 [모듈 구성](../README.md#모듈-구성)에 있는 모든 모듈의
 
 | 과제 | 대상 경로 | 완료 기준 |
 | :--- | :--- | :--- |
-| 가상화 `list`, `table`(정렬, 열 크기 조절, 고정 머리글) | `ui.avo` | 10만 행에서 [성능 목표](#성능-목표) 충족 |
-| 탐색과 오버레이: `tabs`, `split`, `tree`, `menu_bar`, `context_menu`, `popover`, `tooltip`, `dialog`, `toast` | `ui.avo` | 위젯마다 `gui.testing` 테스트 |
-| 애니메이션: 속성 전환, 이징, 스프링, `animate` | `anim.avo`, `ui.avo` | 프레임 시간 기준 결정적 테스트 |
-| `canvas`: 위젯 트리 안에 `gfx.Scene` 삽입과 포인터 이벤트 | `ui.avo` | 그림판 예제 |
+| 가상화 `list`, `table`(정렬, 열 크기 조절, 고정 머리글, 행 선택, 스크롤바 썸 드래그·트랙 클릭) | `ui.avo`, `lib.avo` | 10만 행에서 [성능 목표](#성능-목표) 충족 |
+| 탐색과 오버레이: `tabs`, `split`, `tree`, `menu_bar`, `context_menu`, `popover`, `tooltip`, `dialog`, `toast` (오버레이 포인터 우선순위·캡처 해제 포함) | `ui.avo`, `lib.avo` | 위젯마다 `gui.testing` 및 좌표 기반 포인터 테스트 |
+| 애니메이션: 속성 전환, 이징, 스프링, `animate`, 프레임 대기 타임아웃(`next_frame_timeout`) | `anim.avo`, `ui.avo`, `lib.avo` | 프레임 시간 기준 결정적 테스트 |
+| `canvas`: 위젯 트리 안에 `gfx.Scene` 삽입과 포인터 이벤트 | `ui.avo`, `lib.avo` | 그림판 예제 |
 
 ### M8: 접근성, 다중 창, OS 통합 (`v0.1.7`)
 

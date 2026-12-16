@@ -7,5 +7,5 @@ lockfile_version = 1
 name = "gui"
 version = "0.0.1"
 source = "path:."
-checksum = "sha256:ed99f6070621760b789eb538590c78248c7c2a766d3ea9386a62e97590c4bfad"
+checksum = "sha256:ac3d4d80b4d7f4587c6cc3dfa59bbe2132e7d09384a33b3f34744b3c87cbc837"
 dependencies = []

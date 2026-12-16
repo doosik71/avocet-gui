@@ -98,6 +98,13 @@ pub fn push(scene: mut Scene, command: DrawCommand) {
     scene.commands.push(command)
 }
 
+/// Appends every drawing command from source onto target in order.
+pub fn append(target: mut Scene, source: Scene) {
+    for command in source.commands {
+        target.commands.push(command)
+    }
+}
+
 /// Fills a rectangle with the specified paint.
 pub fn fill_rect(scene: mut Scene, rect: geom.Rect, paint: Paint) {
     push(scene, DrawCommand.FillRect { rect: rect, paint: paint })

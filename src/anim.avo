@@ -1,3 +1,5 @@
+use color
+use geom
 use std.time
 
 /// Maps elapsed time to normalized animation progress.
@@ -27,4 +29,286 @@ pub struct Spring {
 pub enum Motion {
     Timed(Transition)
     Spring(Spring)
+}
+
+/// Position and velocity of a scalar spring simulation.
+pub struct SpringState {
+    pub value: f32 = 0.0
+    pub velocity: f32 = 0.0
+}
+
+fn abs_f32(v: f32) -> f32 {
+    return if v < 0.0 {
+        0.0 - v
+    } else {
+        v
+    }
+}
+
+fn clamp_unit(v: f32) -> f32 {
+    if v <= 0.0 {
+        return 0.0
+    }
+    if v >= 1.0 {
+        return 1.0
+    }
+    return v
+}
+
+fn bezier_sample(u: f32, p1: f32, p2: f32) -> f32 {
+    let inv: f32 = 1.0 - u
+    return 3.0 * inv * inv * u * p1 + 3.0 * inv * u * u * p2 + u * u * u
+}
+
+fn bezier_slope(u: f32, p1: f32, p2: f32) -> f32 {
+    let inv: f32 = 1.0 - u
+    return 3.0 * inv * inv * p1 + 6.0 * inv * u * (p2 - p1) + 3.0 * u * u * (1.0 - p2)
+}
+
+fn solve_bezier_x(x: f32, x1: f32, x2: f32) -> f32 {
+    let cx1 = clamp_unit(x1)
+    let cx2 = clamp_unit(x2)
+    let mut low: f32 = 0.0
+    let mut high: f32 = 1.0
+    let mut u = x
+    let mut i: i64 = 0
+    while i < 8 {
+        let err = bezier_sample(u, cx1, cx2) - x
+        if abs_f32(err) < 0.00001 {
+            return u
+        }
+        if err < 0.0 {
+            low = u
+        } else {
+            high = u
+        }
+        let slope = bezier_slope(u, cx1, cx2)
+        if slope > 0.0001 {
+            let next = u - err / slope
+            if next > low and next < high {
+                u = next
+            } else {
+                u = (low + high) * 0.5
+            }
+        } else {
+            u = (low + high) * 0.5
+        }
+        i += 1
+    }
+    while i < 20 {
+        let err = bezier_sample(u, cx1, cx2) - x
+        if abs_f32(err) < 0.00001 {
+            return u
+        }
+        if err < 0.0 {
+            low = u
+        } else {
+            high = u
+        }
+        u = (low + high) * 0.5
+        i += 1
+    }
+    return u
+}
+
+/// Evaluates an easing curve at normalized input progress t in 0..1.
+pub fn ease(easing: Easing, t: f32) -> f32 {
+    let u = clamp_unit(t)
+    return match easing {
+        Easing.Linear => u
+        Easing.EaseIn => u * u * u
+        Easing.EaseOut => {
+            let inv: f32 = 1.0 - u
+            1.0 - inv * inv * inv
+        }
+        Easing.EaseInOut => {
+            if u < 0.5 {
+                4.0 * u * u * u
+            } else {
+                let k: f32 = -2.0 * u + 2.0
+                1.0 - k * k * k * 0.5
+            }
+        }
+        Easing.Bezier { x1: x1, y1: y1, x2: x2, y2: y2 } => {
+            if u <= 0.0 {
+                0.0
+            } else if u >= 1.0 {
+                1.0
+            } else {
+                let param = solve_bezier_x(u, x1, x2)
+                bezier_sample(param, y1, y2)
+            }
+        }
+    }
+}
+
+/// Computes eased progress for a timed transition at the given elapsed frame time.
+pub fn transition_progress(transition: Transition, elapsed: time.Duration) -> f32 {
+    let delay_ns = match transition.delay {
+        Some(d) => if d.as_nanos() > 0 {
+            d.as_nanos()
+        } else {
+            0
+        }
+        none => 0
+    }
+    let elapsed_ns = elapsed.as_nanos()
+    if elapsed_ns < delay_ns {
+        return 0.0
+    }
+    let active_ns = elapsed_ns - delay_ns
+    let duration_ns = transition.duration.as_nanos()
+    if duration_ns <= 0 {
+        return 1.0
+    }
+    if active_ns >= duration_ns {
+        return ease(transition.easing, 1.0)
+    }
+    let raw = f32(f64(active_ns) / f64(duration_ns))
+    return ease(transition.easing, raw)
+}
+
+/// Reports whether a timed transition has reached or passed its delay plus duration.
+pub fn transition_done(transition: Transition, elapsed: time.Duration) -> bool {
+    let delay_ns = match transition.delay {
+        Some(d) => if d.as_nanos() > 0 {
+            d.as_nanos()
+        } else {
+            0
+        }
+        none => 0
+    }
+    let duration_ns = if transition.duration.as_nanos() > 0 {
+        transition.duration.as_nanos()
+    } else {
+        0
+    }
+    return elapsed.as_nanos() >= delay_ns + duration_ns
+}
+
+/// Advances a damped spring deterministically by dt using fixed substeps.
+pub fn step_spring(spring: Spring, state: SpringState, target: f32, dt: time.Duration) -> SpringState {
+    let dt_ns = dt.as_nanos()
+    if dt_ns <= 0 {
+        return state
+    }
+    if spring.stiffness <= 0.0 or spring.mass <= 0.0 {
+        return SpringState { value: target, velocity: 0.0 }
+    }
+    let damping: f32 = if spring.damping < 0.0 {
+        0.0
+    } else {
+        spring.damping
+    }
+    let total_secs = f64(dt_ns) / 1000000000.0
+    let max_step = 1.0 / 240.0
+    let mut steps = i64(total_secs / max_step)
+    if steps < 1 {
+        steps = 1
+    }
+    if steps > 1000 {
+        steps = 1000
+    }
+    let h = f32(total_secs / f64(steps))
+    let mut x = state.value
+    let mut v = state.velocity
+    let mut i: i64 = 0
+    while i < steps {
+        let neg_k: f32 = 0.0 - spring.stiffness
+        let force: f32 = neg_k * (x - target) - damping * v
+        let accel: f32 = force / spring.mass
+        v += accel * h
+        x += v * h
+        i += 1
+    }
+    return SpringState { value: x, velocity: v }
+}
+
+/// Reports whether a spring is close enough to its target and still enough to stop.
+pub fn spring_settled(spring: Spring, state: SpringState, target: f32) -> bool {
+    if spring.stiffness <= 0.0 or spring.mass <= 0.0 {
+        return true
+    }
+    return abs_f32(state.value - target) <= 0.001 and abs_f32(state.velocity) <= 0.001
+}
+
+/// Linearly interpolates between start and end using t (values outside 0..1 extrapolate).
+pub fn lerp(start: f32, end: f32, t: f32) -> f32 {
+    return start + (end - start) * t
+}
+
+/// Linearly interpolates two points.
+pub fn lerp_point(start: geom.Point, end: geom.Point, t: f32) -> geom.Point {
+    return geom.Point { x: lerp(start.x, end.x, t), y: lerp(start.y, end.y, t) }
+}
+
+/// Linearly interpolates two rectangles.
+pub fn lerp_rect(start: geom.Rect, end: geom.Rect, t: f32) -> geom.Rect {
+    return geom.Rect { x: lerp(start.x, end.x, t), y: lerp(start.y, end.y, t), w: lerp(start.w, end.w, t), h: lerp(start.h, end.h, t) }
+}
+
+/// Linearly interpolates two sRGB colors with channels clamped to 0..1.
+pub fn lerp_color(start: color.Color, end: color.Color, t: f32) -> color.Color {
+    return color.Color { r: clamp_unit(lerp(start.r, end.r, t)), g: clamp_unit(lerp(start.g, end.g, t)), b: clamp_unit(lerp(start.b, end.b, t)), a: clamp_unit(lerp(start.a, end.a, t)) }
+}
+
+test "easing curves evaluate deterministically across endpoints and midpoints" {
+    assert ease(Easing.Linear, 0.0) == 0.0
+    assert ease(Easing.Linear, 0.5) == 0.5
+    assert ease(Easing.Linear, 1.0) == 1.0
+    assert abs_f32(ease(Easing.EaseIn, 0.5) - 0.125) < 0.0001
+    assert abs_f32(ease(Easing.EaseOut, 0.5) - 0.875) < 0.0001
+    assert abs_f32(ease(Easing.EaseInOut, 0.5) - 0.5) < 0.0001
+    assert ease(Easing.EaseInOut, 0.25) < 0.25
+    assert ease(Easing.EaseInOut, 0.75) > 0.75
+    let linear_bezier = Easing.Bezier { x1: 0.0, y1: 0.0, x2: 1.0, y2: 1.0 }
+    assert abs_f32(ease(linear_bezier, 0.3) - 0.3) < 0.001
+    let overshoot = Easing.Bezier { x1: 0.34, y1: 1.56, x2: 0.64, y2: 1.0 }
+    assert ease(overshoot, 0.5) > 1.0
+}
+
+test "timed transition respects delay, easing, and completion" {
+    let tr = Transition { duration: time.ms(200), easing: Easing.Linear, delay: Some(time.ms(50)) }
+    assert transition_progress(tr, time.ms(0)) == 0.0
+    assert transition_progress(tr, time.ms(49)) == 0.0
+    assert not transition_done(tr, time.ms(150))
+    assert abs_f32(transition_progress(tr, time.ms(150)) - 0.5) < 0.001
+    assert transition_progress(tr, time.ms(250)) == 1.0
+    assert transition_done(tr, time.ms(250))
+    let instant = Transition { duration: time.ms(0) }
+    assert transition_progress(instant, time.ms(0)) == 1.0
+    assert transition_done(instant, time.ms(0))
+}
+
+test "damped spring converges deterministically to target" {
+    let spring = Spring { stiffness: 180.0, damping: 24.0, mass: 1.0 }
+    let mut state = SpringState { value: 0.0, velocity: 0.0 }
+    let mut step: i64 = 0
+    while step < 90 {
+        state = step_spring(spring, state, 1.0, time.ms(16))
+        step += 1
+    }
+    assert spring_settled(spring, state, 1.0)
+    assert abs_f32(state.value - 1.0) <= 0.001
+    // Underdamped spring overshoots target before settling.
+    let bouncy = Spring { stiffness: 250.0, damping: 10.0, mass: 1.0 }
+    let mut b = SpringState { value: 0.0, velocity: 0.0 }
+    let mut peak: f32 = 0.0
+    step = 0
+    while step < 120 {
+        b = step_spring(bouncy, b, 1.0, time.ms(16))
+        if b.value > peak {
+            peak = b.value
+        }
+        step += 1
+    }
+    assert peak > 1.05
+    assert abs_f32(b.value - 1.0) < 0.02
+}
+
+test "lerp interpolates rectangles and colors" {
+    let rect = lerp_rect(geom.Rect { x: 0.0, y: 10.0, w: 100.0, h: 40.0 }, geom.Rect { x: 20.0, y: 30.0, w: 200.0, h: 80.0 }, 0.5)
+    assert rect.x == 10.0 and rect.y == 20.0 and rect.w == 150.0 and rect.h == 60.0
+    let tint = lerp_color(color.rgba(0.0, 0.2, 0.4, 1.0), color.rgba(1.0, 0.6, 0.8, 0.5), 0.5)
+    assert abs_f32(tint.r - 0.5) < 0.001 and abs_f32(tint.g - 0.4) < 0.001 and abs_f32(tint.a - 0.75) < 0.001
 }

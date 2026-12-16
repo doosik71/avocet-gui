@@ -1,8 +1,12 @@
+use anim
 use clipboard
 use cmd
+use color
 use error
 use event
 use geom
+use layout
+use std.time
 use style
 use ui
 use window
@@ -23,6 +27,24 @@ pub extern fn run<S, M>(app: App<S, M>) -> Result<(), error.GuiError>
 /// Returns the library version as a semantic-version string.
 pub extern fn version() -> str
 
+/// Canvas-local pointer event delivered when interacting with a canvas_view.
+pub struct CanvasPointer {
+    pub key: str
+    pub event: event.PointerEvent
+}
+
+/// Table sort request emitted when a sortable virtual_table header is clicked.
+pub struct TableSortEvent {
+    pub key: str
+    pub sort: ui.TableSort
+}
+
+/// Split resize update emitted while dragging a split divider.
+pub struct SplitResize {
+    pub key: str
+    pub ratio: f32
+}
+
 /// The current layout, theme, focus, and pending commands of a declarative view.
 pub struct Runtime<M> {
     pub frame: ui.Frame<M>
@@ -34,6 +56,18 @@ pub struct Runtime<M> {
     theme_mode: style.ThemeMode
     theme: style.Theme?
     drag: PendingDrag? = none
+    splits: [ui.SplitRatio] = []
+    trees: [ui.TreeToggle] = []
+    columns: [ui.ColumnWidth] = []
+    menu: ui.MenuPopup? = none
+    context_menu: ui.ContextPopup? = none
+    hovered: str? = none
+    split_drag: SplitDrag? = none
+    col_drag: ColumnDrag? = none
+    scrollbar_drag: ScrollbarDrag? = none
+    canvas_capture: CanvasCapture? = none
+    anim_entries: [AnimEntry] = []
+    toast_timers: [ToastElapsed] = []
 }
 
 struct PendingDrag {
@@ -43,12 +77,74 @@ struct PendingDrag {
     active: bool = false
 }
 
+struct SplitDrag {
+    pointer: i64
+    target: str
+    key: str
+    axis: layout.Axis
+    bounds: geom.Rect
+}
+
+struct ColumnDrag {
+    pointer: i64
+    table: str
+    column: i64
+    min_width: f32
+    start_x: f32
+    start_width: f32
+}
+
+struct ScrollbarDrag {
+    pointer: i64
+    target: str
+    axis: layout.Axis
+    track_start: f32
+    travel: f32
+    limit: f32
+    grab_offset: f32
+}
+
+struct CanvasCapture {
+    pointer: i64
+    identity: str
+    key: str
+    origin: geom.Point
+}
+
+struct AnimEntry {
+    target: str
+    motion: anim.Motion
+    property: ui.AnimatedProperty
+    start_bounds: geom.Rect
+    current_bounds: geom.Rect
+    target_bounds: geom.Rect
+    start_opacity: f32
+    current_opacity: f32
+    target_opacity: f32
+    start_color: color.Color?
+    current_color: color.Color?
+    target_color: color.Color?
+    elapsed_ns: i64 = 0
+    spring: anim.SpringState
+    active: bool = false
+}
+
+struct ToastElapsed {
+    identity: str
+    elapsed_ns: i64 = 0
+    fired: bool = false
+}
+
 /// Input messages and the window action required after processing an event.
 pub struct Reaction<M> {
     pub messages: [M] = []
     pub redraw: bool = false
     pub exit: bool = false
     pub dropped: ui.Drop? = none
+    pub canvas_pointer: CanvasPointer? = none
+    pub table_sort: TableSortEvent? = none
+    pub split_resize: SplitResize? = none
+    pub scrolled: ui.ScrollOffset? = none
 }
 
 fn active_theme(mode: style.ThemeMode, theme: style.Theme?) -> style.Theme {
@@ -59,14 +155,109 @@ fn active_theme(mode: style.ThemeMode, theme: style.Theme?) -> style.Theme {
     }
 }
 
+fn clamp_f32(v: f32, low: f32, high: f32) -> f32 {
+    if v < low {
+        return low
+    }
+    if v > high {
+        return high
+    }
+    return v
+}
+
+fn rect_changed(a: geom.Rect, b: geom.Rect) -> bool {
+    let dx = a.x - b.x
+    let dy = a.y - b.y
+    let dw = a.w - b.w
+    let dh = a.h - b.h
+    return dx > 0.01 or dx < -0.01 or dy > 0.01 or dy < -0.01 or dw > 0.01 or dw < -0.01 or dh > 0.01 or dh < -0.01
+}
+
+fn color_changed(a: color.Color?, b: color.Color?) -> bool {
+    return match (a, b) {
+        (Some(l), Some(r)) => {
+            let dr = l.r - r.r
+            let dg = l.g - r.g
+            let db = l.b - r.b
+            let da = l.a - r.a
+            dr > 0.001 or dr < -0.001 or dg > 0.001 or dg < -0.001 or db > 0.001 or db < -0.001 or da > 0.001 or da < -0.001
+        }
+        (none, none) => false
+        _ => true
+    }
+}
+
+fn build_animated_values(entries: [AnimEntry]) -> [ui.AnimatedValue] {
+    let mut out: [ui.AnimatedValue] = []
+    for entry in entries {
+        if entry.active {
+            out.push(ui.AnimatedValue { target: entry.target, bounds: entry.current_bounds, opacity: entry.current_opacity, color: entry.current_color })
+        }
+    }
+    return out
+}
+
+fn current_view_state<M>(runtime: Runtime<M>) -> ui.ViewState {
+    return ui.ViewState { offsets: runtime.offsets, splits: runtime.splits, trees: runtime.trees, columns: runtime.columns, menu: runtime.menu, context_menu: runtime.context_menu, hovered: runtime.hovered, animated: build_animated_values(runtime.anim_entries) }
+}
+
+fn sync_animations<M>(runtime: mut Runtime<M>) -> bool {
+    let targets = ui.animated_targets<M>(runtime.frame)
+    let mut next: [AnimEntry] = []
+    let mut started = false
+    for target in targets {
+        let mut found = false
+        for prev in runtime.anim_entries {
+            if prev.target == target.identity {
+                found = true
+                let changed = rect_changed(prev.target_bounds, target.bounds) or prev.target_opacity - target.opacity > 0.001 or prev.target_opacity - target.opacity < -0.001 or color_changed(prev.target_color, target.color)
+                if changed {
+                    started = true
+                    next.push(AnimEntry { target: target.identity, motion: target.motion, property: target.property, start_bounds: prev.current_bounds, current_bounds: prev.current_bounds, target_bounds: target.bounds, start_opacity: prev.current_opacity, current_opacity: prev.current_opacity, target_opacity: target.opacity, start_color: prev.current_color, current_color: prev.current_color, target_color: target.color, elapsed_ns: 0, spring: anim.SpringState { value: 0.0, velocity: 0.0 }, active: true })
+                } else {
+                    let mut kept = prev
+                    kept.motion = target.motion
+                    kept.property = target.property
+                    next.push(kept)
+                }
+            }
+        }
+        if not found {
+            next.push(AnimEntry { target: target.identity, motion: target.motion, property: target.property, start_bounds: target.bounds, current_bounds: target.bounds, target_bounds: target.bounds, start_opacity: target.opacity, current_opacity: target.opacity, target_opacity: target.opacity, start_color: target.color, current_color: target.color, target_color: target.color, elapsed_ns: 0, spring: anim.SpringState { value: 1.0, velocity: 0.0 }, active: false })
+        }
+    }
+    runtime.anim_entries = next
+    return started
+}
+
+fn sync_toasts<M>(runtime: mut Runtime<M>) {
+    let toasts = ui.toast_targets<M>(runtime.frame)
+    let mut next: [ToastElapsed] = []
+    for t in toasts {
+        let mut found = false
+        for prev in runtime.toast_timers {
+            if prev.identity == t.identity {
+                next.push(prev)
+                found = true
+            }
+        }
+        if not found {
+            next.push(ToastElapsed { identity: t.identity, elapsed_ns: 0, fired: false })
+        }
+    }
+    runtime.toast_timers = next
+}
+
 /// Arranges an initial view without opening a window.
 pub fn mount_view<M>(view: ui.Node<M>, size: geom.Size, mode: style.ThemeMode = style.ThemeMode.System, theme: style.Theme? = none) -> Result<Runtime<M>, error.GuiError> {
     if not (size.w > 0.0 and size.h > 0.0 and size.w <= 32767.0 and size.h <= 32767.0) {
         return Err(error.GuiError { kind: error.ErrorKind.InvalidArgument, message: "mount: invalid view size" })
     }
-    let frame = ui.compose<M>(view, size, active_theme(mode, theme), none, [])?
+    let frame = ui.compose_with_state<M>(view, size, active_theme(mode, theme), none, ui.empty_view_state(), none)?
     let focus = ui.initial_focus<M>(frame)
     let mut runtime = Runtime<M> { frame: frame, size: size, root: view, focus: focus, offsets: [], pending: [], theme_mode: mode, theme: theme }
+    sync_animations<M>(runtime)
+    sync_toasts<M>(runtime)
     if focus != none {
         rebuild<M>(runtime)?
     }
@@ -74,7 +265,7 @@ pub fn mount_view<M>(view: ui.Node<M>, size: geom.Size, mode: style.ThemeMode = 
 }
 
 fn rebuild<M>(runtime: mut Runtime<M>) -> Result<(), error.GuiError> {
-    runtime.frame = ui.compose_again<M>(runtime.root, runtime.size, active_theme(runtime.theme_mode, runtime.theme), runtime.focus, runtime.offsets, Some(runtime.frame))?
+    runtime.frame = ui.compose_with_state<M>(runtime.root, runtime.size, active_theme(runtime.theme_mode, runtime.theme), runtime.focus, current_view_state<M>(runtime), Some(runtime.frame))?
     return Ok(())
 }
 
@@ -100,6 +291,14 @@ pub fn update_view<M>(runtime: mut Runtime<M>, view: ui.Node<M>, command: cmd.Cm
         }
     }
     rebuild<M>(runtime)?
+    if ui.has_blocking_overlay<M>(runtime.frame) {
+        clear_captures<M>(runtime)
+    }
+    let started = sync_animations<M>(runtime)
+    sync_toasts<M>(runtime)
+    if started {
+        rebuild<M>(runtime)?
+    }
     match focus {
         Some(key) => {
             let target = ui.focus_key<M>(runtime.frame, key)
@@ -111,6 +310,145 @@ pub fn update_view<M>(runtime: mut Runtime<M>, view: ui.Node<M>, command: cmd.Cm
         none => {}
     }
     return Ok(())
+}
+
+/// Advances keyed animations and toast timers deterministically by dt.
+pub fn advance_view<M>(runtime: mut Runtime<M>, dt: time.Duration) -> Result<Reaction<M>, error.GuiError> {
+    let dt_ns = dt.as_nanos()
+    if dt_ns <= 0 {
+        return Ok(Reaction<M> {})
+    }
+    let mut changed = false
+    let mut next_entries: [AnimEntry] = []
+    for entry in runtime.anim_entries {
+        if entry.active {
+            let mut next = entry
+            let mut p: f32 = 1.0
+            let mut done = false
+            match entry.motion {
+                anim.Motion.Timed(tr) => {
+                    next.elapsed_ns += dt_ns
+                    let elapsed = time.ns(next.elapsed_ns)
+                    p = anim.transition_progress(tr, elapsed)
+                    done = anim.transition_done(tr, elapsed)
+                }
+                anim.Motion.Spring(sp) => {
+                    next.spring = anim.step_spring(sp, next.spring, 1.0, dt)
+                    p = next.spring.value
+                    done = anim.spring_settled(sp, next.spring, 1.0)
+                }
+            }
+            if done {
+                next.current_bounds = next.target_bounds
+                next.current_opacity = next.target_opacity
+                next.current_color = next.target_color
+                next.active = false
+            } else {
+                next.current_bounds = anim.lerp_rect(next.start_bounds, next.target_bounds, p)
+                next.current_opacity = clamp_f32(anim.lerp(next.start_opacity, next.target_opacity, p), 0.0, 1.0)
+                next.current_color = match (next.start_color, next.target_color) {
+                    (Some(s), Some(e)) => Some(anim.lerp_color(s, e, p))
+                    (_, other) => other
+                }
+            }
+            changed = true
+            next_entries.push(next)
+        } else {
+            next_entries.push(entry)
+        }
+    }
+    runtime.anim_entries = next_entries
+    let mut messages: [M] = []
+    let toasts = ui.toast_targets<M>(runtime.frame)
+    let mut next_timers: [ToastElapsed] = []
+    for timer in runtime.toast_timers {
+        let mut t = timer
+        if not t.fired {
+            t.elapsed_ns += dt_ns
+            for target in toasts {
+                if target.identity == t.identity {
+                    let limit_ns = match target.duration {
+                        Some(d) => d.as_nanos()
+                        none => time.ms(3000).as_nanos()
+                    }
+                    if t.elapsed_ns >= limit_ns {
+                        t.fired = true
+                        match target.on_dismiss {
+                            Some(msg) => {
+                                messages.push(msg)
+                                changed = true
+                            }
+                            none => {}
+                        }
+                    }
+                }
+            }
+        }
+        next_timers.push(t)
+    }
+    runtime.toast_timers = next_timers
+    if changed {
+        rebuild<M>(runtime)?
+    }
+    return Ok(Reaction<M> { messages: messages, redraw: changed })
+}
+
+/// Reports whether any keyed animate widget still has an in-progress transition or spring.
+pub fn has_active_animations<M>(runtime: Runtime<M>) -> bool {
+    for entry in runtime.anim_entries {
+        if entry.active {
+            return true
+        }
+    }
+    return false
+}
+
+/// Reports whether animations or active toast timers require timed frame updates.
+pub fn has_pending_frames<M>(runtime: Runtime<M>) -> bool {
+    if has_active_animations<M>(runtime) {
+        return true
+    }
+    for timer in runtime.toast_timers {
+        if not timer.fired {
+            return true
+        }
+    }
+    return false
+}
+
+/// Returns a frame-pacing timeout for event.wait when animations or timers are active, or none when idle.
+pub fn next_frame_timeout<M>(runtime: Runtime<M>) -> time.Duration? {
+    if has_pending_frames<M>(runtime) {
+        return Some(time.ms(16))
+    }
+    return none
+}
+
+fn clear_captures<M>(runtime: mut Runtime<M>) {
+    runtime.drag = none
+    runtime.split_drag = none
+    runtime.col_drag = none
+    runtime.scrollbar_drag = none
+    runtime.canvas_capture = none
+}
+
+/// Returns the current scroll offset for a keyed scrollable widget, virtual list, or virtual table.
+pub fn scroll_offset<M>(runtime: Runtime<M>, key: str) -> f32 {
+    let info = ui.scroll_info<M>(runtime.frame, key) ?? return 0.0
+    return info.offset
+}
+
+/// Returns the current viewport extent along the scroll axis for a keyed scrollable widget.
+pub fn viewport_height<M>(runtime: Runtime<M>, key: str) -> f32 {
+    let info = ui.scroll_info<M>(runtime.frame, key) ?? return 0.0
+    return info.viewport
+}
+
+/// Sets the scroll offset for a keyed scrollable widget, clamping to its valid range.
+pub fn set_scroll_offset<M>(runtime: mut Runtime<M>, key: str, value: f32) -> Result<(), error.GuiError> {
+    let info = ui.scroll_info<M>(runtime.frame, key) ?? return Ok(())
+    let clamped = clamp_f32(value, 0.0, info.limit)
+    return apply_scroll<M>(runtime, ui.ScrollOffset { target: info.target, value: clamped })
 }
 
 /// Takes messages scheduled for the next frame after presenting the current frame.
@@ -132,14 +470,94 @@ pub fn dragging<M>(runtime: Runtime<M>) -> bool {
     return drag.active
 }
 
+fn toggle_tree<M>(runtime: mut Runtime<M>, target: str) {
+    let mut index: i64 = 0
+    while index < i64(runtime.trees.len) {
+        if runtime.trees[index].target == target {
+            let mut item = runtime.trees[index]
+            item.expanded = not item.expanded
+            runtime.trees[index] = item
+            return
+        }
+        index += 1
+    }
+    let current = ui.default_tree_expanded<M>(runtime.frame, target)
+    runtime.trees.push(ui.TreeToggle { target: target, expanded: not current })
+}
+
+fn set_split_ratio<M>(runtime: mut Runtime<M>, target: str, ratio: f32) {
+    let clamped = clamp_f32(ratio, 0.05, 0.95)
+    let mut index: i64 = 0
+    while index < i64(runtime.splits.len) {
+        if runtime.splits[index].target == target {
+            runtime.splits[index] = ui.SplitRatio { target: target, value: clamped }
+            return
+        }
+        index += 1
+    }
+    runtime.splits.push(ui.SplitRatio { target: target, value: clamped })
+}
+
+fn set_column_width<M>(runtime: mut Runtime<M>, table: str, column: i64, width: f32) {
+    let mut index: i64 = 0
+    while index < i64(runtime.columns.len) {
+        if runtime.columns[index].table == table and runtime.columns[index].column == column {
+            runtime.columns[index] = ui.ColumnWidth { table: table, column: column, width: width }
+            return
+        }
+        index += 1
+    }
+    runtime.columns.push(ui.ColumnWidth { table: table, column: column, width: width })
+}
+
 /// Moves focus and returns the application messages from a widget activation.
 pub fn activate_view<M>(runtime: mut Runtime<M>, input: ui.Interaction<M>) -> Result<Reaction<M>, error.GuiError> {
-    let changed = (runtime.focus ?? "") != input.focus
+    let mut changed = (runtime.focus ?? "") != input.focus
     if changed {
         runtime.focus = Some(input.focus)
+    }
+    let mut table_sort: TableSortEvent? = none
+    match ui.interaction_effect<M>(input) {
+        ui.WidgetEffect.None => {
+            if runtime.menu != none or runtime.context_menu != none {
+                runtime.menu = none
+                runtime.context_menu = none
+                changed = true
+            }
+        }
+        ui.WidgetEffect.ToggleTree(node_id) => {
+            toggle_tree<M>(runtime, node_id)
+            changed = true
+        }
+        ui.WidgetEffect.OpenMenu(owner, idx) => {
+            let same = match runtime.menu {
+                Some(popup) => popup.owner == owner and popup.index == idx
+                none => false
+            }
+            clear_captures<M>(runtime)
+            runtime.context_menu = none
+            runtime.menu = if same {
+                none
+            } else {
+                Some(ui.MenuPopup { owner: owner, index: idx })
+            }
+            changed = true
+        }
+        ui.WidgetEffect.CloseMenus => {
+            if runtime.menu != none or runtime.context_menu != none {
+                runtime.menu = none
+                runtime.context_menu = none
+                changed = true
+            }
+        }
+        ui.WidgetEffect.SortTable { table: _, key: key, sort: sort } => {
+            table_sort = Some(TableSortEvent { key: key, sort: sort })
+        }
+    }
+    if changed {
         rebuild<M>(runtime)?
     }
-    return Ok(Reaction<M> { messages: input.messages, redraw: changed })
+    return Ok(Reaction<M> { messages: input.messages, redraw: changed, table_sort: table_sort })
 }
 
 fn apply_scroll<M>(runtime: mut Runtime<M>, offset: ui.ScrollOffset) -> Result<(), error.GuiError> {
@@ -153,6 +571,12 @@ fn apply_scroll<M>(runtime: mut Runtime<M>, offset: ui.ScrollOffset) -> Result<(
     }
     runtime.offsets.push(offset)
     return rebuild<M>(runtime)
+}
+
+fn local_pointer(pointer: event.PointerEvent, origin: geom.Point) -> event.PointerEvent {
+    let mut local = pointer
+    local.position = geom.Point { x: pointer.position.x - origin.x, y: pointer.position.y - origin.y }
+    return local
 }
 
 fn drag_event<M>(runtime: mut Runtime<M>, pointer: event.PointerEvent) -> Reaction<M>? {
@@ -193,6 +617,165 @@ fn drag_event<M>(runtime: mut Runtime<M>, pointer: event.PointerEvent) -> Reacti
     return none
 }
 
+fn split_drag_event<M>(runtime: mut Runtime<M>, pointer: event.PointerEvent) -> Result<Reaction<M>?, error.GuiError> {
+    let active = runtime.split_drag ?? return Ok(none)
+    if pointer.id != active.pointer {
+        return Ok(none)
+    }
+    match pointer.action {
+        event.PointerAction.Move => {
+            let ratio = match active.axis {
+                layout.Axis.Horizontal => if active.bounds.w > 6.0 {
+                    clamp_f32((pointer.position.x - active.bounds.x) / (active.bounds.w - 6.0), 0.05, 0.95)
+                } else {
+                    0.5
+                }
+                layout.Axis.Vertical => if active.bounds.h > 6.0 {
+                    clamp_f32((pointer.position.y - active.bounds.y) / (active.bounds.h - 6.0), 0.05, 0.95)
+                } else {
+                    0.5
+                }
+            }
+            set_split_ratio<M>(runtime, active.target, ratio)
+            rebuild<M>(runtime)?
+            return Ok(Some(Reaction<M> { redraw: true, split_resize: Some(SplitResize { key: active.key, ratio: ratio }) }))
+        }
+        event.PointerAction.Up => {
+            runtime.split_drag = none
+            return Ok(Some(Reaction<M> { redraw: true }))
+        }
+        event.PointerAction.Cancel => {
+            runtime.split_drag = none
+            return Ok(Some(Reaction<M> { redraw: true }))
+        }
+        _ => return Ok(none)
+    }
+}
+
+fn column_drag_event<M>(runtime: mut Runtime<M>, pointer: event.PointerEvent) -> Result<Reaction<M>?, error.GuiError> {
+    let active = runtime.col_drag ?? return Ok(none)
+    if pointer.id != active.pointer {
+        return Ok(none)
+    }
+    match pointer.action {
+        event.PointerAction.Move => {
+            let delta = pointer.position.x - active.start_x
+            let width = if active.start_width + delta < active.min_width {
+                active.min_width
+            } else {
+                active.start_width + delta
+            }
+            set_column_width<M>(runtime, active.table, active.column, width)
+            rebuild<M>(runtime)?
+            return Ok(Some(Reaction<M> { redraw: true }))
+        }
+        event.PointerAction.Up => {
+            runtime.col_drag = none
+            return Ok(Some(Reaction<M> { redraw: true }))
+        }
+        event.PointerAction.Cancel => {
+            runtime.col_drag = none
+            return Ok(Some(Reaction<M> { redraw: true }))
+        }
+        _ => return Ok(none)
+    }
+}
+
+fn scrollbar_offset_for_pos(drag: ScrollbarDrag, position: geom.Point) -> f32 {
+    let coord = match drag.axis {
+        layout.Axis.Horizontal => position.x
+        layout.Axis.Vertical => position.y
+    }
+    if drag.travel <= 0.0 {
+        return 0.0
+    }
+    let pos = clamp_f32(coord - drag.track_start - drag.grab_offset, 0.0, drag.travel)
+    return clamp_f32(pos / drag.travel * drag.limit, 0.0, drag.limit)
+}
+
+fn scrollbar_drag_event<M>(runtime: mut Runtime<M>, pointer: event.PointerEvent) -> Result<Reaction<M>?, error.GuiError> {
+    let active = runtime.scrollbar_drag ?? return Ok(none)
+    if pointer.id != active.pointer {
+        return Ok(none)
+    }
+    match pointer.action {
+        event.PointerAction.Move => {
+            let value = scrollbar_offset_for_pos(active, pointer.position)
+            let updated = ui.ScrollOffset { target: active.target, value: value }
+            apply_scroll<M>(runtime, updated)?
+            return Ok(Some(Reaction<M> { redraw: true, scrolled: Some(updated) }))
+        }
+        event.PointerAction.Up => {
+            runtime.scrollbar_drag = none
+            return Ok(Some(Reaction<M> { redraw: true }))
+        }
+        event.PointerAction.Cancel => {
+            runtime.scrollbar_drag = none
+            return Ok(Some(Reaction<M> { redraw: true }))
+        }
+        _ => return Ok(none)
+    }
+}
+
+fn start_scrollbar_interaction<M>(runtime: mut Runtime<M>, pointer: event.PointerEvent, bar: ui.ScrollbarTarget) -> Result<Reaction<M>, error.GuiError> {
+    let (coord, track_start, track_len, thumb_start, thumb_len) = match bar.axis {
+        layout.Axis.Horizontal => (pointer.position.x, bar.track.x, bar.track.w, bar.thumb.x, bar.thumb.w)
+        layout.Axis.Vertical => (pointer.position.y, bar.track.y, bar.track.h, bar.thumb.y, bar.thumb.h)
+    }
+    let travel = if track_len > thumb_len {
+        track_len - thumb_len
+    } else {
+        0.0
+    }
+    if geom.contains(bar.thumb, pointer.position) {
+        let grab_offset = coord - thumb_start
+        runtime.scrollbar_drag = Some(ScrollbarDrag { pointer: pointer.id, target: bar.identity, axis: bar.axis, track_start: track_start, travel: travel, limit: bar.limit, grab_offset: grab_offset })
+        return Ok(Reaction<M> { redraw: true })
+    }
+    // Track click outside the thumb jumps thumb center to click position and begins dragging.
+    let drag = ScrollbarDrag { pointer: pointer.id, target: bar.identity, axis: bar.axis, track_start: track_start, travel: travel, limit: bar.limit, grab_offset: thumb_len * 0.5 }
+    runtime.scrollbar_drag = Some(drag)
+    let value = scrollbar_offset_for_pos(drag, pointer.position)
+    let updated = ui.ScrollOffset { target: bar.identity, value: value }
+    apply_scroll<M>(runtime, updated)?
+    return Ok(Reaction<M> { redraw: true, scrolled: Some(updated) })
+}
+
+fn canvas_event<M>(runtime: mut Runtime<M>, pointer: event.PointerEvent) -> Reaction<M>? {
+    match runtime.canvas_capture {
+        Some(cap) if cap.pointer == pointer.id => {
+            let origin = match ui.canvas_by_identity<M>(runtime.frame, cap.identity) {
+                Some(current) => current.origin
+                none => cap.origin
+            }
+            let local = local_pointer(pointer, origin)
+            match pointer.action {
+                event.PointerAction.Up => {
+                    runtime.canvas_capture = none
+                }
+                event.PointerAction.Cancel => {
+                    runtime.canvas_capture = none
+                }
+                _ => {}
+            }
+            return Some(Reaction<M> { redraw: true, canvas_pointer: Some(CanvasPointer { key: cap.key, event: local }) })
+        }
+        _ => {}
+    }
+    match (pointer.action, pointer.button) {
+        (event.PointerAction.Down, Some(_)) => {
+            let target = ui.canvas_at<M>(runtime.frame, pointer.position) ?? return none
+            runtime.canvas_capture = Some(CanvasCapture { pointer: pointer.id, identity: target.identity, key: target.key, origin: target.origin })
+            return Some(Reaction<M> { redraw: true, canvas_pointer: Some(CanvasPointer { key: target.key, event: local_pointer(pointer, target.origin) }) })
+        }
+        (event.PointerAction.Move, _) => {
+            let target = ui.canvas_at<M>(runtime.frame, pointer.position) ?? return none
+            return Some(Reaction<M> { canvas_pointer: Some(CanvasPointer { key: target.key, event: local_pointer(pointer, target.origin) }) })
+        }
+        _ => return none
+    }
+}
+
 /// Interprets platform events for one window and its current declarative view.
 pub fn handle_view_event<M>(runtime: mut Runtime<M>, id: window.WindowId, current: event.Event) -> Result<Reaction<M>, error.GuiError> {
     match current {
@@ -209,20 +792,140 @@ pub fn handle_view_event<M>(runtime: mut Runtime<M>, id: window.WindowId, curren
             return Ok(Reaction<M> { redraw: target.value == id.value })
         }
         event.Event.Window(event.WindowEvent.Unfocused(target)) if target.value == id.value => {
-            let redraw = dragging<M>(runtime)
-            runtime.drag = none
+            let redraw = dragging<M>(runtime) or runtime.menu != none or runtime.context_menu != none or runtime.scrollbar_drag != none or runtime.split_drag != none or runtime.col_drag != none or runtime.canvas_capture != none
+            clear_captures<M>(runtime)
+            runtime.menu = none
+            runtime.context_menu = none
+            if redraw {
+                rebuild<M>(runtime)?
+            }
             return Ok(Reaction<M> { redraw: redraw })
         }
         event.Event.Pointer(pointer) => {
             if pointer.window.value == id.value {
+                match split_drag_event<M>(runtime, pointer)? {
+                    Some(reaction) => return Ok(reaction)
+                    none => {}
+                }
+                match column_drag_event<M>(runtime, pointer)? {
+                    Some(reaction) => return Ok(reaction)
+                    none => {}
+                }
+                match scrollbar_drag_event<M>(runtime, pointer)? {
+                    Some(reaction) => return Ok(reaction)
+                    none => {}
+                }
                 match drag_event<M>(runtime, pointer) {
                     Some(reaction) => return Ok(reaction)
                     none => {}
                 }
+                let overlay_open = ui.has_blocking_overlay<M>(runtime.frame)
                 match (pointer.action, pointer.button) {
+                    (event.PointerAction.Down, Some(event.PointerButton.Primary)) => {
+                        if overlay_open {
+                            // Never leak pointer down into background canvas, split, scrollbar, or column resize behind an open overlay.
+                            return Ok(Reaction<M> {})
+                        }
+                        match ui.split_at<M>(runtime.frame, pointer.position) {
+                            Some(target) => {
+                                runtime.split_drag = Some(SplitDrag { pointer: pointer.id, target: target.identity, key: target.key, axis: target.axis, bounds: target.bounds })
+                                return Ok(Reaction<M> { redraw: true })
+                            }
+                            none => {}
+                        }
+                        match ui.column_resize_at<M>(runtime.frame, pointer.position) {
+                            Some(target) => {
+                                runtime.col_drag = Some(ColumnDrag { pointer: pointer.id, table: target.table, column: target.column, min_width: target.min_width, start_x: pointer.position.x, start_width: target.width })
+                                return Ok(Reaction<M> { redraw: true })
+                            }
+                            none => {}
+                        }
+                        match ui.scrollbar_at<M>(runtime.frame, pointer.position) {
+                            Some(bar) => return start_scrollbar_interaction<M>(runtime, pointer, bar)
+                            none => {}
+                        }
+                        match canvas_event<M>(runtime, pointer) {
+                            Some(reaction) => return Ok(reaction)
+                            none => {}
+                        }
+                    }
+                    (event.PointerAction.Down, Some(event.PointerButton.Secondary)) => {
+                        match ui.context_menu_at<M>(runtime.frame, pointer.position) {
+                            Some(owner) => {
+                                clear_captures<M>(runtime)
+                                runtime.menu = none
+                                runtime.context_menu = Some(ui.ContextPopup { owner: owner, position: pointer.position })
+                                rebuild<M>(runtime)?
+                                return Ok(Reaction<M> { redraw: true })
+                            }
+                            none => {}
+                        }
+                    }
+                    (event.PointerAction.Move, _) => {
+                        let next_hover = ui.hover_at<M>(runtime.frame, pointer.position)
+                        let mut hover_changed = false
+                        if next_hover != runtime.hovered {
+                            runtime.hovered = next_hover
+                            rebuild<M>(runtime)?
+                            hover_changed = true
+                        }
+                        if not overlay_open {
+                            match canvas_event<M>(runtime, pointer) {
+                                Some(reaction) => {
+                                    let mut out = reaction
+                                    if hover_changed {
+                                        out.redraw = true
+                                    }
+                                    return Ok(out)
+                                }
+                                none => {}
+                            }
+                        }
+                        if hover_changed {
+                            return Ok(Reaction<M> { redraw: true })
+                        }
+                    }
                     (event.PointerAction.Up, Some(event.PointerButton.Primary)) => {
-                        let input = ui.click_at<M>(runtime.frame, pointer.position) ?? return Ok(Reaction<M> {})
-                        return activate_view<M>(runtime, input)
+                        if not overlay_open {
+                            match canvas_event<M>(runtime, pointer) {
+                                Some(reaction) => return Ok(reaction)
+                                none => {}
+                            }
+                        }
+                        match ui.click_at<M>(runtime.frame, pointer.position) {
+                            Some(input) => return activate_view<M>(runtime, input)
+                            none => {
+                                if overlay_open {
+                                    match ui.menu_bar_at<M>(runtime.frame, pointer.position) {
+                                        Some(input) => return activate_view<M>(runtime, input)
+                                        none => {}
+                                    }
+                                    let outcome = ui.dismiss_click<M>(runtime.frame, pointer.position)
+                                    if outcome.consumed {
+                                        if outcome.close_menus {
+                                            runtime.menu = none
+                                            runtime.context_menu = none
+                                        }
+                                        clear_captures<M>(runtime)
+                                        rebuild<M>(runtime)?
+                                        return Ok(Reaction<M> { messages: outcome.messages, redraw: true })
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    (event.PointerAction.Cancel, _) => {
+                        let was_canvas = runtime.canvas_capture != none
+                        let res = if was_canvas {
+                            canvas_event<M>(runtime, pointer)
+                        } else {
+                            none
+                        }
+                        clear_captures<M>(runtime)
+                        match res {
+                            Some(reaction) => return Ok(reaction)
+                            none => {}
+                        }
                     }
                     _ => {}
                 }
@@ -236,7 +939,7 @@ pub fn handle_view_event<M>(runtime: mut Runtime<M>, id: window.WindowId, curren
             if scroll.window.value == id.value {
                 let changed = ui.scroll_at<M>(runtime.frame, scroll.position, scroll.delta) ?? return Ok(Reaction<M> {})
                 apply_scroll<M>(runtime, changed)?
-                return Ok(Reaction<M> { redraw: true })
+                return Ok(Reaction<M> { redraw: true, scrolled: Some(changed) })
             }
         }
         event.Event.Key(key) => {
@@ -257,12 +960,34 @@ pub fn handle_view_event<M>(runtime: mut Runtime<M>, id: window.WindowId, curren
                                     return Ok(Reaction<M> { redraw: true })
                                 }
                             }
-                            event.Key.Escape => return Ok(Reaction<M> { exit: true })
+                            event.Key.Escape => {
+                                let outcome = ui.dismiss_escape<M>(runtime.frame)
+                                if outcome.consumed {
+                                    if outcome.close_menus {
+                                        runtime.menu = none
+                                        runtime.context_menu = none
+                                    }
+                                    rebuild<M>(runtime)?
+                                    return Ok(Reaction<M> { messages: outcome.messages, redraw: true })
+                                }
+                                return Ok(Reaction<M> { exit: true })
+                            }
                             _ => return Ok(Reaction<M> { messages: ui.edit_key<M>(runtime.frame, runtime.focus, key.key) })
                         }
                     }
                     (_, event.Key.Tab) => {}
-                    (_, event.Key.Escape) => return Ok(Reaction<M> { exit: true })
+                    (_, event.Key.Escape) => {
+                        let outcome = ui.dismiss_escape<M>(runtime.frame)
+                        if outcome.consumed {
+                            if outcome.close_menus {
+                                runtime.menu = none
+                                runtime.context_menu = none
+                            }
+                            rebuild<M>(runtime)?
+                            return Ok(Reaction<M> { messages: outcome.messages, redraw: true })
+                        }
+                        return Ok(Reaction<M> { exit: true })
+                    }
                     _ => return Ok(Reaction<M> { messages: ui.edit_key<M>(runtime.frame, runtime.focus, key.key) })
                 }
             }

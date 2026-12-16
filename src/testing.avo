@@ -4,7 +4,9 @@ use geom
 use gfx
 use image
 use lib as gui
+use std.time
 use ui
+use window
 
 /// A mounted application driven without creating an OS window.
 pub struct Harness<S, M> {
@@ -50,10 +52,57 @@ pub fn click_view<M>(runtime: mut gui.Runtime<M>, key: str) -> Result<[M], error
     return Ok(reaction.messages)
 }
 
+/// Clicks an enabled widget by key and returns the full view reaction (including table sort events).
+pub fn click_view_reaction<M>(runtime: mut gui.Runtime<M>, key: str) -> Result<gui.Reaction<M>, error.GuiError> {
+    let input = ui.click_key<M>(runtime.frame, key) ?? return Err(error.GuiError { kind: error.ErrorKind.InvalidArgument, message: "click: no enabled widget for key '{key}'" })
+    return gui.activate_view<M>(runtime, input)
+}
+
+/// Dispatches a pointer event to a mounted declarative view without opening a window.
+pub fn pointer_view<M>(runtime: mut gui.Runtime<M>, action: event.PointerAction, position: geom.Point, button: event.PointerButton? = none) -> Result<gui.Reaction<M>, error.GuiError> {
+    let win = window.WindowId { value: 1 }
+    let ptr = event.PointerEvent { window: win, id: 1, device: event.PointerDevice.Mouse, action: action, position: position, button: button }
+    return gui.handle_view_event<M>(runtime, win, event.Event.Pointer(ptr))
+}
+
+/// Moves the pointer to a logical position in a mounted declarative view (e.g., to trigger tooltips).
+pub fn hover_view<M>(runtime: mut gui.Runtime<M>, position: geom.Point) -> Result<gui.Reaction<M>, error.GuiError> {
+    return pointer_view<M>(runtime, event.PointerAction.Move, position, none)
+}
+
+/// Sends a secondary click at a logical position to open a context menu.
+pub fn secondary_click_view<M>(runtime: mut gui.Runtime<M>, position: geom.Point) -> Result<gui.Reaction<M>, error.GuiError> {
+    return pointer_view<M>(runtime, event.PointerAction.Down, position, Some(event.PointerButton.Secondary))
+}
+
+/// Sends a scroll wheel event at a logical position in a mounted declarative view.
+pub fn scroll_view<M>(runtime: mut gui.Runtime<M>, position: geom.Point, delta: geom.Point) -> Result<gui.Reaction<M>, error.GuiError> {
+    let win = window.WindowId { value: 1 }
+    let sc = event.ScrollEvent { window: win, position: position, delta: delta }
+    return gui.handle_view_event<M>(runtime, win, event.Event.Scroll(sc))
+}
+
+/// Sends a key press event to a mounted declarative view without opening a window.
+pub fn press_key_view<M>(runtime: mut gui.Runtime<M>, key: event.Key, modifiers: event.Modifiers = event.Modifiers {}) -> Result<gui.Reaction<M>, error.GuiError> {
+    let win = window.WindowId { value: 1 }
+    let ev = event.KeyEvent { window: win, action: event.KeyAction.Down, key: key, modifiers: modifiers }
+    return gui.handle_view_event<M>(runtime, win, event.Event.Key(ev))
+}
+
+/// Advances animations and toast timers in a mounted declarative view deterministically by dt.
+pub fn advance_view<M>(runtime: mut gui.Runtime<M>, dt: time.Duration) -> Result<gui.Reaction<M>, error.GuiError> {
+    return gui.advance_view<M>(runtime, dt)
+}
+
 /// Looks up a visible widget in a mounted declarative view.
 pub fn find_view<M>(runtime: gui.Runtime<M>, key: str) -> NodeInfo? {
     let found = ui.find_key<M>(runtime.frame, key) ?? return none
     return Some(NodeInfo { key: key, bounds: found.bounds, label: found.label, enabled: found.enabled })
+}
+
+/// Returns the interactive scrollbar track and thumb geometry for a keyed scrollable widget.
+pub fn scrollbar_view<M>(runtime: gui.Runtime<M>, key: str) -> ui.ScrollbarTarget? {
+    return ui.scrollbar_info<M>(runtime.frame, key)
 }
 
 /// Renders the mounted view with the same CPU draw commands used for a window.

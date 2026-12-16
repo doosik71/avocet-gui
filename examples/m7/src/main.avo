@@ -1,0 +1,1143 @@
+use gui
+use gui.anim
+use gui.cmd
+use gui.color
+use gui.error
+use gui.event
+use gui.geom
+use gui.gfx
+use gui.image
+use gui.layout
+use gui.style
+use gui.testing
+use gui.ui
+use gui.window
+use std.env
+use std.time
+
+struct StrokeLine {
+    points: [geom.Point]
+    tint: color.Color
+    width: f32
+}
+
+struct State {
+    active_tab: i64 = 0
+    strokes: [StrokeLine] = []
+    drawing: bool = false
+    brush_color: color.Color = color.hex(0x2563EB)
+    brush_width: f32 = 4.0
+    table_sort: ui.TableSort? = none
+    selected_list_id: i64? = none
+    selected_table_id: i64? = none
+    selected_tree: str = "None"
+    popover_open: bool = false
+    dialog_open: bool = false
+    toast_text: str? = none
+    expanded_card: bool = false
+    spring_right: bool = false
+    dark: bool = false
+    status: str = "Ready"
+}
+
+enum Msg {
+    SelectTab(i64)
+    SetBrushColor(i64)
+    SetBrushWidth(f32)
+    ClearCanvas
+    SelectTree(str)
+    SelectListRow(i64)
+    SelectTableRow(i64)
+    TogglePopover
+    DismissPopover
+    OpenDialog
+    DismissDialog
+    ShowToast(str)
+    DismissToast
+    ToggleAnimatedCard
+    ToggleSpringBox
+    ToggleTheme
+}
+
+fn color_for(index: i64) -> color.Color {
+    return match index {
+        1 => color.hex(0xDC2626)
+        2 => color.hex(0x16A34A)
+        3 => color.hex(0x111827)
+        _ => color.hex(0x2563EB)
+    }
+}
+
+fn update(state: State, msg: Msg) -> (State, cmd.Cmd<Msg>) {
+    let mut next = state
+    match msg {
+        Msg.SelectTab(index) => {
+            next.active_tab = index
+            next.status = "Switched to tab {index}"
+        }
+        Msg.SetBrushColor(index) => {
+            next.brush_color = color_for(index)
+            next.status = "Selected brush color {index}"
+        }
+        Msg.SetBrushWidth(width) => {
+            next.brush_width = width
+            next.status = "Brush width {width}"
+        }
+        Msg.ClearCanvas => {
+            next.strokes = []
+            next.drawing = false
+            next.status = "Canvas cleared"
+        }
+        Msg.SelectTree(name) => {
+            next.selected_tree = name
+            next.status = "Selected tree item: {name}"
+        }
+        Msg.SelectListRow(id) => {
+            next.selected_list_id = Some(id)
+            next.status = "Selected list entry #{id + 1}"
+        }
+        Msg.SelectTableRow(id) => {
+            next.selected_table_id = Some(id)
+            next.status = "Selected table row #{id + 1}"
+        }
+        Msg.TogglePopover => {
+            next.popover_open = not next.popover_open
+        }
+        Msg.DismissPopover => {
+            next.popover_open = false
+            next.status = "Popover dismissed"
+        }
+        Msg.OpenDialog => {
+            next.dialog_open = true
+            next.status = "Dialog opened"
+        }
+        Msg.DismissDialog => {
+            next.dialog_open = false
+            next.status = "Dialog dismissed"
+        }
+        Msg.ShowToast(content) => {
+            next.toast_text = Some(content)
+            next.status = "Toast shown"
+        }
+        Msg.DismissToast => {
+            next.toast_text = none
+            next.status = "Toast dismissed"
+        }
+        Msg.ToggleAnimatedCard => {
+            next.expanded_card = not next.expanded_card
+        }
+        Msg.ToggleSpringBox => {
+            next.spring_right = not next.spring_right
+        }
+        Msg.ToggleTheme => {
+            next.dark = not next.dark
+            let mode = if next.dark {
+                style.ThemeMode.Dark
+            } else {
+                style.ThemeMode.Light
+            }
+            return (next, cmd.set_theme_mode<Msg>(mode))
+        }
+    }
+    return (next, cmd.empty<Msg>())
+}
+
+fn build_canvas_scene(strokes: [StrokeLine]) -> gfx.Scene {
+    let mut scene = gfx.scene()
+    gfx.fill_rect(scene, geom.Rect { w: 4000.0, h: 4000.0 }, gfx.Paint.Solid(color.hex(0xFFFFFF)))
+    // Subtle drawing grid.
+    let grid_paint = gfx.Paint.Solid(color.hex(0xF1F5F9))
+    let mut g: f32 = 24.0
+    while g < 1200.0 {
+        gfx.fill_rect(scene, geom.Rect { x: g, y: 0.0, w: 1.0, h: 900.0 }, grid_paint)
+        gfx.fill_rect(scene, geom.Rect { x: 0.0, y: g, w: 1200.0, h: 1.0 }, grid_paint)
+        g += 24.0
+    }
+    for stroke in strokes {
+        if stroke.points.len == 1 {
+            let p = stroke.points[0]
+            let r = stroke.width * 0.5
+            gfx.fill_rounded_rect(scene, geom.Rect { x: p.x - r, y: p.y - r, w: stroke.width, h: stroke.width }, r, gfx.Paint.Solid(stroke.tint))
+        } else if stroke.points.len > 1 {
+            let mut verbs: [gfx.PathVerb] = [gfx.PathVerb.MoveTo(stroke.points[0])]
+            let mut i: i64 = 1
+            while i < i64(stroke.points.len) {
+                verbs.push(gfx.PathVerb.LineTo(stroke.points[i]))
+                i += 1
+            }
+            gfx.stroke_path(scene, gfx.Path { verbs: verbs }, gfx.Paint.Solid(stroke.tint), gfx.Stroke { width: stroke.width, cap: gfx.LineCap.Round, join: gfx.LineJoin.Round })
+        }
+    }
+    return scene
+}
+
+fn handle_canvas_pointer(state: mut State, ptr: event.PointerEvent) -> bool {
+    match (ptr.action, ptr.button) {
+        (event.PointerAction.Down, Some(event.PointerButton.Primary)) => {
+            state.drawing = true
+            state.strokes.push(StrokeLine { points: [ptr.position], tint: state.brush_color, width: state.brush_width })
+            state.status = "Stroke started at ({i64(ptr.position.x)}, {i64(ptr.position.y)})"
+            return true
+        }
+        (event.PointerAction.Move, _) if state.drawing => {
+            let count = i64(state.strokes.len)
+            if count > 0 {
+                let mut current = state.strokes[count - 1]
+                current.points.push(ptr.position)
+                state.strokes[count - 1] = current
+                return true
+            }
+        }
+        (event.PointerAction.Up, Some(event.PointerButton.Primary)) if state.drawing => {
+            state.drawing = false
+            state.status = "Stroke finished ({state.strokes.len} total)"
+            return true
+        }
+        (event.PointerAction.Cancel, _) if state.drawing => {
+            state.drawing = false
+            return true
+        }
+        _ => {}
+    }
+    return false
+}
+
+fn table_row_id(row: i64, total: i64, sort: ui.TableSort?) -> i64 {
+    return match sort {
+        Some(s) => match s.direction {
+            ui.SortDirection.Descending => total - 1 - row
+            ui.SortDirection.Ascending => row
+        }
+        none => row
+    }
+}
+
+fn build_virtual_table_node(total_rows: i64, scroll_offset: f32, viewport_h: f32, sort: ui.TableSort?, selected_id: i64?) -> ui.Node<Msg> {
+    let row_h: f32 = 30.0
+    let header_h: f32 = 34.0
+    let body_h = if viewport_h > header_h {
+        viewport_h - header_h
+    } else {
+        300.0
+    }
+    let range = ui.visible_range(total_rows, row_h, scroll_offset, body_h, 2)
+    let mut rows: [ui.TableRow<Msg>] = []
+    let mut i = range.start
+    while i < range.end {
+        let id = table_row_id(i, total_rows, sort)
+        let reading = (id * 37 + 13) % 1000
+        let level = if reading > 800 {
+            "High"
+        } else if reading > 300 {
+            "Normal"
+        } else {
+            "Low"
+        }
+        let is_selected = selected_id == Some(id)
+        rows.push(ui.TableRow<Msg> { key: Some("trow:{id}"), cells: [ui.text<Msg>("#{id + 1}", ui.Text { key: Some("tc0:{i}"), wrap: false }), ui.text<Msg>("Sensor-{id % 256}", ui.Text { key: Some("tc1:{i}"), wrap: false }), ui.text<Msg>("{reading} ms", ui.Text { key: Some("tc2:{i}"), wrap: false }), ui.text<Msg>(level, ui.Text { key: Some("tc3:{i}"), wrap: false })], selected: is_selected, on_select: Some(Msg.SelectTableRow(id)) })
+        i += 1
+    }
+    let columns = [ui.TableColumn { title: "ID", width: layout.Length.Pixels(96.0), min_width: 60.0, resizable: true, sortable: true }, ui.TableColumn { title: "Channel", width: layout.Length.Pixels(140.0), min_width: 80.0, resizable: true, sortable: true }, ui.TableColumn { title: "Latency", width: layout.Length.Pixels(110.0), min_width: 70.0, resizable: true, sortable: true }, ui.TableColumn { title: "Status", width: layout.Length.Fill(1.0), min_width: 70.0, resizable: false, sortable: false }]
+    return ui.virtual_table<Msg>(columns, total_rows, range.start, rows, ui.VirtualTable { key: Some("data_table"), width: layout.Length.Fill(1.0), height: layout.Length.Fill(1.0), row_height: row_h, header_height: header_h, sort: sort })
+}
+
+fn build_virtual_list_node(total_items: i64, scroll_offset: f32, viewport_h: f32, selected_id: i64?) -> ui.Node<Msg> {
+    let row_h: f32 = 28.0
+    let body_h = if viewport_h > 0.0 {
+        viewport_h
+    } else {
+        220.0
+    }
+    let range = ui.visible_range(total_items, row_h, scroll_offset, body_h, 2)
+    let mut items: [ui.Node<Msg>] = []
+    let mut i = range.start
+    while i < range.end {
+        let is_selected = selected_id == Some(i)
+        items.push(ui.list_row<Msg>(ui.text<Msg>("Log entry #{i + 1}", ui.Text { key: Some("lrow:{i}"), wrap: false }), is_selected, Msg.SelectListRow(i), ui.Container { key: Some("litem:{i}"), padding: geom.Insets { top: 4.0, right: 8.0, bottom: 4.0, left: 10.0 }, width: layout.Length.Fill(1.0), height: layout.Length.Pixels(row_h) }))
+        i += 1
+    }
+    return ui.virtual_list<Msg>(total_items, range.start, items, ui.List { key: Some("data_list"), width: layout.Length.Fill(1.0), height: layout.Length.Fill(1.0), row_height: row_h, overscan: 2 })
+}
+
+fn view(state: State, list_offset: f32, list_vh: f32, table_offset: f32, table_vh: f32) -> ui.Node<Msg> {
+    let menu = ui.menu_bar<Msg>([ui.MenuItem.Submenu { label: "File", items: [ui.MenuItem.Action { label: "Clear Canvas", message: Msg.ClearCanvas, enabled: true }, ui.MenuItem.Separator, ui.MenuItem.Action { label: "Toggle Theme", message: Msg.ToggleTheme, enabled: true }] }, ui.MenuItem.Submenu { label: "View", items: [ui.MenuItem.Action { label: "Toggle Popover", message: Msg.TogglePopover, enabled: true }, ui.MenuItem.Action { label: "Open Dialog", message: Msg.OpenDialog, enabled: true }, ui.MenuItem.Action { label: "Show Toast", message: Msg.ShowToast("Saved snapshot"), enabled: true }] }], ui.MenuBar { key: Some("main_menu"), width: layout.Length.Fill(1.0) })
+    // Tab 0: Paint canvas + context_menu + tooltip.
+    let paint_toolbar = ui.row<Msg>([ui.tooltip<Msg>(ui.button<Msg>("Blue", Msg.SetBrushColor(0), ui.Button { key: Some("brush_blue"), variant: ui.Variant.Primary }), "Select blue ink", ui.Tooltip { key: Some("tip_blue"), placement: ui.Placement.Below }), ui.button<Msg>("Red", Msg.SetBrushColor(1), ui.Button { key: Some("brush_red"), variant: ui.Variant.Danger }), ui.button<Msg>("Green", Msg.SetBrushColor(2), ui.Button { key: Some("brush_green"), variant: ui.Variant.Neutral }), ui.button<Msg>("Thin", Msg.SetBrushWidth(3.0), ui.Button { key: Some("width_thin"), variant: ui.Variant.Ghost }), ui.button<Msg>("Thick", Msg.SetBrushWidth(8.0), ui.Button { key: Some("width_thick"), variant: ui.Variant.Ghost }), ui.button<Msg>("Clear", Msg.ClearCanvas, ui.Button { key: Some("clear_canvas"), variant: ui.Variant.Neutral })], ui.Row { gap: 8.0, align: layout.Align.Center })
+    let paint_surface = ui.context_menu<Msg>(ui.container<Msg>(ui.canvas_view<Msg>(build_canvas_scene(state.strokes), ui.Canvas { key: Some("paint_canvas"), width: layout.Length.Fill(1.0), height: layout.Length.Fill(1.0) }), ui.Container { border: Some(color.hex(0xCBD5E1)), corner_radius: 4.0, width: layout.Length.Fill(1.0), height: layout.Length.Fill(1.0) }), [ui.MenuItem.Action { label: "Clear Canvas", message: Msg.ClearCanvas, enabled: true }, ui.MenuItem.Action { label: "Red Ink", message: Msg.SetBrushColor(1), enabled: true }, ui.MenuItem.Action { label: "Blue Ink", message: Msg.SetBrushColor(0), enabled: true }], ui.ContextMenu { key: Some("canvas_ctx"), width: layout.Length.Fill(1.0), height: layout.Length.Fill(1.0) })
+    let paint_tab = ui.column<Msg>([paint_toolbar, paint_surface], ui.Column { gap: 8.0, width: layout.Length.Fill(1.0), height: layout.Length.Fill(1.0) })
+    // Tab 1: Split pane with tree + 100k virtual list on left, 100k virtual table on right.
+    let tree_widget = ui.tree<Msg>([ui.TreeItem<Msg> { label: "Workspace", key: Some("node_ws"), expanded: true, children: Some([ui.TreeItem<Msg> { label: "Telemetry (100k)", key: Some("node_tel"), on_select: Some(Msg.SelectTree("Telemetry")) }, ui.TreeItem<Msg> { label: "Archive", key: Some("node_arc"), expanded: false, children: Some([ui.TreeItem<Msg> { label: "2026-Q4.log", key: Some("node_q4"), on_select: Some(Msg.SelectTree("2026-Q4.log")) }]) }]) }], ui.Tree { key: Some("nav_tree"), width: layout.Length.Fill(1.0) })
+    let list_label = match state.selected_list_id {
+        Some(id) => "Virtual List (100,000 items — selected #{id + 1})"
+        none => "Virtual List (100,000 items)"
+    }
+    let table_label = match state.selected_table_id {
+        Some(id) => "Virtual Table (100,000 rows — selected #{id + 1})"
+        none => "Virtual Table (100,000 rows — click rows, headers, or scrollbar)"
+    }
+    let left_pane = ui.column<Msg>([ui.text<Msg>("Tree ({state.selected_tree})", ui.Text { size: 13.0 }), tree_widget, ui.divider<Msg>(ui.Divider { width: layout.Length.Fill(1.0), height: layout.Length.Pixels(1.0) }), ui.text<Msg>(list_label, ui.Text { size: 13.0 }), build_virtual_list_node(100000, list_offset, list_vh, state.selected_list_id)], ui.Column { gap: 6.0, padding: geom.uniform_insets(8.0), width: layout.Length.Fill(1.0), height: layout.Length.Fill(1.0) })
+    let right_pane = ui.column<Msg>([ui.text<Msg>(table_label, ui.Text { size: 13.0 }), build_virtual_table_node(100000, table_offset, table_vh, state.table_sort, state.selected_table_id)], ui.Column { gap: 6.0, padding: geom.uniform_insets(8.0), width: layout.Length.Fill(1.0), height: layout.Length.Fill(1.0) })
+    let data_tab = ui.split<Msg>(left_pane, right_pane, ui.Split<Msg> { key: Some("main_split"), axis: layout.Axis.Horizontal, ratio: 0.34, width: layout.Length.Fill(1.0), height: layout.Length.Fill(1.0) })
+    // Tab 2: Overlays & deterministic animations.
+    let popover_anchor = ui.popover<Msg>(ui.button<Msg>("Toggle Popover", Msg.TogglePopover, ui.Button { key: Some("pop_btn") }), ui.column<Msg>([ui.text<Msg>("Anchored Popover", ui.Text { key: Some("pop_label") }), ui.button<Msg>("Close Popover", Msg.DismissPopover, ui.Button { key: Some("pop_close"), variant: ui.Variant.Neutral })], ui.Column { gap: 6.0 }), ui.Popover<Msg> { key: Some("demo_popover"), open: state.popover_open, placement: ui.Placement.Below, on_dismiss: Some(Msg.DismissPopover) })
+    let timed_w: f32 = if state.expanded_card {
+        260.0
+    } else {
+        130.0
+    }
+    let timed_bg = if state.expanded_card {
+        color.hex(0x16A34A)
+    } else {
+        color.hex(0x2563EB)
+    }
+    let timed_box = ui.animate<Msg>(ui.container<Msg>(ui.text<Msg>("Timed EaseInOut", ui.Text { color: Some(color.hex(0xFFFFFF)) }), ui.Container { background: Some(timed_bg), corner_radius: 6.0, padding: geom.uniform_insets(10.0), width: layout.Length.Pixels(timed_w), height: layout.Length.Pixels(44.0) }), anim.Motion.Timed(anim.Transition { duration: time.ms(240), easing: anim.Easing.EaseInOut }), ui.Animate { key: Some("anim_timed"), property: ui.AnimatedProperty.All })
+    let spring_pad: f32 = if state.spring_right {
+        180.0
+    } else {
+        0.0
+    }
+    let spring_box = ui.animate<Msg>(ui.container<Msg>(ui.text<Msg>("Spring", ui.Text { color: Some(color.hex(0xFFFFFF)) }), ui.Container { background: Some(color.hex(0x9333EA)), corner_radius: 6.0, padding: geom.uniform_insets(10.0), width: layout.Length.Pixels(110.0), height: layout.Length.Pixels(40.0) }), anim.Motion.Spring(anim.Spring { stiffness: 180.0, damping: 18.0, mass: 1.0 }), ui.Animate { key: Some("anim_spring"), margin: geom.Insets { left: spring_pad }, property: ui.AnimatedProperty.Bounds })
+    let overlay_tab = ui.column<Msg>([ui.row<Msg>([popover_anchor, ui.button<Msg>("Open Dialog", Msg.OpenDialog, ui.Button { key: Some("dlg_open"), variant: ui.Variant.Neutral }), ui.button<Msg>("Show Toast", Msg.ShowToast("Notification ready"), ui.Button { key: Some("toast_open"), variant: ui.Variant.Neutral })], ui.Row { gap: 10.0 }), ui.row<Msg>([ui.button<Msg>("Toggle Timed Transition", Msg.ToggleAnimatedCard, ui.Button { key: Some("anim_toggle") }), ui.button<Msg>("Toggle Spring", Msg.ToggleSpringBox, ui.Button { key: Some("spring_toggle"), variant: ui.Variant.Neutral })], ui.Row { gap: 10.0 }), timed_box, spring_box], ui.Column { gap: 14.0, padding: geom.uniform_insets(12.0), width: layout.Length.Fill(1.0), height: layout.Length.Fill(1.0) })
+
+    let tabs = ui.tab_view<Msg>([ui.TabItem<Msg> { title: "Paint Canvas", key: Some("tab_paint"), on_select: Msg.SelectTab(0), child: paint_tab }, ui.TabItem<Msg> { title: "Data (100k)", key: Some("tab_data"), on_select: Msg.SelectTab(1), child: data_tab }, ui.TabItem<Msg> { title: "Overlays & Motion", key: Some("tab_overlay"), on_select: Msg.SelectTab(2), child: overlay_tab }], state.active_tab, ui.Tabs { key: Some("main_tabs"), padding: geom.uniform_insets(10.0), width: layout.Length.Fill(1.0), height: layout.Length.Fill(1.0) })
+
+    let modal = ui.dialog<Msg>(ui.column<Msg>([ui.text<Msg>("Confirm Action", ui.Text { key: Some("dlg_title"), size: 16.0 }), ui.text<Msg>("Focus is trapped inside this modal while open.", ui.Text {}), ui.row<Msg>([ui.button<Msg>("Confirm", Msg.DismissDialog, ui.Button { key: Some("dlg_ok") }), ui.button<Msg>("Cancel", Msg.DismissDialog, ui.Button { key: Some("dlg_cancel"), variant: ui.Variant.Neutral })], ui.Row { gap: 8.0 })], ui.Column { gap: 12.0 }), ui.Dialog<Msg> { key: Some("demo_dialog"), open: state.dialog_open, on_dismiss: Some(Msg.DismissDialog) })
+
+    let status_bar = ui.container<Msg>(ui.text<Msg>(state.status, ui.Text { key: Some("status_bar"), size: 12.0 }), ui.Container { padding: geom.Insets { top: 4.0, right: 12.0, bottom: 4.0, left: 12.0 }, width: layout.Length.Fill(1.0) })
+
+    let mut root_children: [ui.Node<Msg>] = [menu, tabs, status_bar, modal]
+    match state.toast_text {
+        Some(content) => {
+            root_children.push(ui.toast<Msg>(content, ui.Toast<Msg> { key: Some("demo_toast"), duration: Some(time.ms(2500)), on_dismiss: Some(Msg.DismissToast) }))
+        }
+        none => {}
+    }
+    return ui.column<Msg>(root_children, ui.Column { width: layout.Length.Fill(1.0), height: layout.Length.Fill(1.0) })
+}
+
+fn view_for_runtime(state: State, runtime: gui.Runtime<Msg>) -> ui.Node<Msg> {
+    let lo = gui.scroll_offset<Msg>(runtime, "data_list")
+    let lv = gui.viewport_height<Msg>(runtime, "data_list")
+    let to = gui.scroll_offset<Msg>(runtime, "data_table")
+    let tv = gui.viewport_height<Msg>(runtime, "data_table")
+    return view(state, lo, lv, to, tv)
+}
+
+fn abs_f32(v: f32) -> f32 {
+    return if v < 0.0 {
+        0.0 - v
+    } else {
+        v
+    }
+}
+
+fn test_virtual_list() -> Result<(), error.GuiError> {
+    let size = geom.Size { w: 400.0, h: 320.0 }
+    let mut rt = gui.mount_view<Msg>(build_virtual_list_node(100000, 0.0, size.h, none), size, style.ThemeMode.Light)?
+    assert testing.find_view<Msg>(rt, "lrow:0") != none
+    assert testing.find_view<Msg>(rt, "lrow:50000") == none
+    assert rt.frame.text_measurements < 30
+    // Scroll deep to row 50,000 (50000 * 28 = 1,400,000 px).
+    gui.set_scroll_offset<Msg>(rt, "data_list", 1400000.0)?
+    let off = gui.scroll_offset<Msg>(rt, "data_list")
+    assert abs_f32(off - 1400000.0) < 1.0
+    gui.update_view<Msg>(rt, build_virtual_list_node(100000, off, gui.viewport_height<Msg>(rt, "data_list"), none), cmd.empty<Msg>())?
+    assert testing.find_view<Msg>(rt, "lrow:50000") != none
+    assert testing.find_view<Msg>(rt, "lrow:0") == none
+    assert rt.frame.text_measurements < 30
+    let img = testing.render_view<Msg>(rt)?
+    assert image.width(img) == 400 and image.height(img) == 320
+    return Ok(())
+}
+
+fn test_virtual_table() -> Result<(), error.GuiError> {
+    let size = geom.Size { w: 600.0, h: 360.0 }
+    let mut sort: ui.TableSort? = none
+    let mut rt = gui.mount_view<Msg>(build_virtual_table_node(100000, 0.0, size.h, sort, none), size, style.ThemeMode.Light)?
+    let hdr_before = testing.find_view<Msg>(rt, "data_table:col:0") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "missing table col 0 header" })
+    assert hdr_before.bounds.y == 0.0
+    let col0_w_before = hdr_before.bounds.w
+    // Click sortable header -> Ascending.
+    let r1 = testing.click_view_reaction<Msg>(rt, "data_table:col:0")?
+    match r1.table_sort {
+        Some(ev) => {
+            assert ev.key == "data_table" and ev.sort.column == 0
+            assert match ev.sort.direction {
+                ui.SortDirection.Ascending => true
+                _ => false
+            }
+            sort = Some(ev.sort)
+        }
+        none => return Err(error.GuiError { kind: error.ErrorKind.Other, message: "expected sort ascending" })
+    }
+    gui.update_view<Msg>(rt, build_virtual_table_node(100000, 0.0, size.h, sort, none), cmd.empty<Msg>())?
+    // Click again -> Descending.
+    let r2 = testing.click_view_reaction<Msg>(rt, "data_table:col:0")?
+    match r2.table_sort {
+        Some(ev) => {
+            assert match ev.sort.direction {
+                ui.SortDirection.Descending => true
+                _ => false
+            }
+            sort = Some(ev.sort)
+        }
+        none => return Err(error.GuiError { kind: error.ErrorKind.Other, message: "expected sort descending" })
+    }
+    // Drag resizable column 0 edge (x = 96.0) by +40 px.
+    testing.pointer_view<Msg>(rt, event.PointerAction.Down, geom.Point { x: 96.0, y: 16.0 }, Some(event.PointerButton.Primary))?
+    testing.pointer_view<Msg>(rt, event.PointerAction.Move, geom.Point { x: 136.0, y: 16.0 }, Some(event.PointerButton.Primary))?
+    testing.pointer_view<Msg>(rt, event.PointerAction.Up, geom.Point { x: 136.0, y: 16.0 }, Some(event.PointerButton.Primary))?
+    let hdr_resized = testing.find_view<Msg>(rt, "data_table:col:0") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "missing resized header" })
+    assert hdr_resized.bounds.w > col0_w_before + 30.0
+    // Scroll to row 50,000 and verify fixed header stays pinned at y == 0.
+    gui.set_scroll_offset<Msg>(rt, "data_table", 1500000.0)?
+    let off = gui.scroll_offset<Msg>(rt, "data_table")
+    gui.update_view<Msg>(rt, build_virtual_table_node(100000, off, size.h, sort, none), cmd.empty<Msg>())?
+    let hdr_after = testing.find_view<Msg>(rt, "data_table:col:0") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "missing header after scroll" })
+    assert hdr_after.bounds.y == 0.0
+    assert testing.find_view<Msg>(rt, "tc0:50000") != none
+    assert testing.find_view<Msg>(rt, "tc0:0") == none
+    let img = testing.render_view<Msg>(rt)?
+    assert image.width(img) == 600 and image.height(img) == 360
+    return Ok(())
+}
+
+fn test_tabs() -> Result<(), error.GuiError> {
+    let size = geom.Size { w: 500.0, h: 300.0 }
+    let mut state = State {}
+    let mut rt = gui.mount_view<Msg>(view(state, 0.0, 200.0, 0.0, 200.0), size, style.ThemeMode.Light)?
+    assert testing.find_view<Msg>(rt, "paint_canvas") != none
+    assert testing.find_view<Msg>(rt, "main_split") == none
+    let msgs = testing.click_view<Msg>(rt, "tab_data")?
+    assert msgs.len == 1
+    let (next, c) = update(state, msgs[0])
+    state = next
+    assert state.active_tab == 1
+    gui.update_view<Msg>(rt, view_for_runtime(state, rt), c)?
+    assert testing.find_view<Msg>(rt, "main_split") != none
+    assert testing.find_view<Msg>(rt, "paint_canvas") == none
+    return Ok(())
+}
+
+fn test_split() -> Result<(), error.GuiError> {
+    let size = geom.Size { w: 600.0, h: 300.0 }
+    let node = ui.split<Msg>(ui.container<Msg>(ui.text<Msg>("Left", ui.Text { key: Some("left_pane") }), ui.Container { key: Some("pane_a"), width: layout.Length.Fill(1.0), height: layout.Length.Fill(1.0) }), ui.container<Msg>(ui.text<Msg>("Right", ui.Text { key: Some("right_pane") }), ui.Container { key: Some("pane_b"), width: layout.Length.Fill(1.0), height: layout.Length.Fill(1.0) }), ui.Split<Msg> { key: Some("sp"), axis: layout.Axis.Horizontal, ratio: 0.5, width: layout.Length.Fill(1.0), height: layout.Length.Fill(1.0) })
+    let mut rt = gui.mount_view<Msg>(node, size, style.ThemeMode.Light)?
+    let a0 = testing.find_view<Msg>(rt, "pane_a") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "missing pane_a" })
+    assert abs_f32(a0.bounds.w - 297.0) < 2.0
+    // Drag divider from x=299 to x=150.
+    testing.pointer_view<Msg>(rt, event.PointerAction.Down, geom.Point { x: 299.0, y: 150.0 }, Some(event.PointerButton.Primary))?
+    let moved = testing.pointer_view<Msg>(rt, event.PointerAction.Move, geom.Point { x: 150.0, y: 150.0 }, Some(event.PointerButton.Primary))?
+    assert moved.split_resize != none
+    testing.pointer_view<Msg>(rt, event.PointerAction.Up, geom.Point { x: 150.0, y: 150.0 }, Some(event.PointerButton.Primary))?
+    let a1 = testing.find_view<Msg>(rt, "pane_a") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "missing pane_a after drag" })
+    assert a1.bounds.w < 160.0 and a1.bounds.w > 140.0
+    return Ok(())
+}
+
+fn test_tree() -> Result<(), error.GuiError> {
+    let size = geom.Size { w: 400.0, h: 300.0 }
+    let node = ui.tree<Msg>([ui.TreeItem<Msg> { label: "Root", key: Some("tr_root"), expanded: false, children: Some([ui.TreeItem<Msg> { label: "Child", key: Some("tr_child"), on_select: Some(Msg.SelectTree("Child")) }]) }], ui.Tree { key: Some("tr"), width: layout.Length.Fill(1.0) })
+    let mut rt = gui.mount_view<Msg>(node, size, style.ThemeMode.Light)?
+    assert testing.find_view<Msg>(rt, "tr_root") != none
+    assert testing.find_view<Msg>(rt, "tr_child") == none
+    // Expand root folder.
+    testing.click_view<Msg>(rt, "tr_root:toggle")?
+    assert testing.find_view<Msg>(rt, "tr_child") != none
+    // Select child item.
+    let msgs = testing.click_view<Msg>(rt, "tr_child")?
+    assert msgs.len == 1
+    assert match msgs[0] {
+        Msg.SelectTree(name) => name == "Child"
+        _ => false
+    }
+    // Collapse root folder again.
+    testing.click_view<Msg>(rt, "tr_root:toggle")?
+    assert testing.find_view<Msg>(rt, "tr_child") == none
+    return Ok(())
+}
+
+fn test_menu_bar() -> Result<(), error.GuiError> {
+    let size = geom.Size { w: 500.0, h: 300.0 }
+    let state = State {}
+    let mut rt = gui.mount_view<Msg>(view(state, 0.0, 200.0, 0.0, 200.0), size, style.ThemeMode.Light)?
+    assert testing.find_view<Msg>(rt, "menu:Toggle Theme") == none
+    // Open File menu.
+    testing.click_view<Msg>(rt, "menu:File")?
+    assert testing.find_view<Msg>(rt, "menu:Toggle Theme") != none
+    // Pressing Escape closes menu without exiting.
+    let esc = testing.press_key_view<Msg>(rt, event.Key.Escape)?
+    assert not esc.exit
+    assert testing.find_view<Msg>(rt, "menu:Toggle Theme") == none
+    // Re-open and click Toggle Theme action.
+    testing.click_view<Msg>(rt, "menu:File")?
+    let msgs = testing.click_view<Msg>(rt, "menu:Toggle Theme")?
+    assert msgs.len == 1
+    assert match msgs[0] {
+        Msg.ToggleTheme => true
+        _ => false
+    }
+    assert testing.find_view<Msg>(rt, "menu:Toggle Theme") == none
+    return Ok(())
+}
+
+fn test_context_menu() -> Result<(), error.GuiError> {
+    let size = geom.Size { w: 500.0, h: 360.0 }
+    let state = State {}
+    let mut rt = gui.mount_view<Msg>(view(state, 0.0, 200.0, 0.0, 200.0), size, style.ThemeMode.Light)?
+    let canvas_info = testing.find_view<Msg>(rt, "paint_canvas") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "missing paint_canvas" })
+    assert testing.find_view<Msg>(rt, "menu:Red Ink") == none
+    testing.secondary_click_view<Msg>(rt, geom.Point { x: canvas_info.bounds.x + 40.0, y: canvas_info.bounds.y + 40.0 })?
+    assert testing.find_view<Msg>(rt, "menu:Red Ink") != none
+    let msgs = testing.click_view<Msg>(rt, "menu:Red Ink")?
+    assert msgs.len == 1
+    assert match msgs[0] {
+        Msg.SetBrushColor(1) => true
+        _ => false
+    }
+    assert testing.find_view<Msg>(rt, "menu:Red Ink") == none
+    return Ok(())
+}
+
+fn test_popover() -> Result<(), error.GuiError> {
+    let size = geom.Size { w: 500.0, h: 360.0 }
+    let mut state = State { active_tab: 2 }
+    let mut rt = gui.mount_view<Msg>(view(state, 0.0, 200.0, 0.0, 200.0), size, style.ThemeMode.Light)?
+    let btn0 = testing.find_view<Msg>(rt, "pop_btn") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "missing pop_btn" })
+    assert testing.find_view<Msg>(rt, "pop_label") == none
+    // Open popover.
+    state.popover_open = true
+    gui.update_view<Msg>(rt, view(state, 0.0, 200.0, 0.0, 200.0), cmd.empty<Msg>())?
+    let btn1 = testing.find_view<Msg>(rt, "pop_btn") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "missing pop_btn open" })
+    assert btn0.bounds.x == btn1.bounds.x and btn0.bounds.y == btn1.bounds.y
+    let pop = testing.find_view<Msg>(rt, "pop_label") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "missing pop_label" })
+    assert pop.bounds.y > btn1.bounds.y
+    // Click outside popover -> emits DismissPopover.
+    let outside = testing.pointer_view<Msg>(rt, event.PointerAction.Up, geom.Point { x: 480.0, y: 340.0 }, Some(event.PointerButton.Primary))?
+    assert outside.messages.len == 1
+    assert match outside.messages[0] {
+        Msg.DismissPopover => true
+        _ => false
+    }
+    return Ok(())
+}
+
+fn test_tooltip() -> Result<(), error.GuiError> {
+    let size = geom.Size { w: 500.0, h: 360.0 }
+    let state = State { active_tab: 0 }
+    let mut rt = gui.mount_view<Msg>(view(state, 0.0, 200.0, 0.0, 200.0), size, style.ThemeMode.Light)?
+    let btn = testing.find_view<Msg>(rt, "brush_blue") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "missing brush_blue" })
+    assert testing.find_view<Msg>(rt, "tip_blue:tip") == none
+    testing.hover_view<Msg>(rt, geom.Point { x: btn.bounds.x + 8.0, y: btn.bounds.y + 8.0 })?
+    let tip = testing.find_view<Msg>(rt, "tip_blue:tip") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "expected tooltip overlay" })
+    assert (tip.label ?? "") == "Select blue ink"
+    testing.hover_view<Msg>(rt, geom.Point { x: 490.0, y: 350.0 })?
+    assert testing.find_view<Msg>(rt, "tip_blue:tip") == none
+    return Ok(())
+}
+
+fn test_dialog() -> Result<(), error.GuiError> {
+    let size = geom.Size { w: 540.0, h: 380.0 }
+    let mut state = State { active_tab: 2, dialog_open: true }
+    let mut rt = gui.mount_view<Msg>(view(state, 0.0, 200.0, 0.0, 200.0), size, style.ThemeMode.Light)?
+    assert testing.find_view<Msg>(rt, "dlg_ok") != none
+    assert testing.find_view<Msg>(rt, "dlg_cancel") != none
+    // Background button click is blocked by modal scrim and emits DismissDialog instead.
+    let bg_btn = testing.find_view<Msg>(rt, "pop_btn") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "missing pop_btn" })
+    let blocked = testing.pointer_view<Msg>(rt, event.PointerAction.Up, geom.Point { x: bg_btn.bounds.x + 6.0, y: bg_btn.bounds.y + 6.0 }, Some(event.PointerButton.Primary))?
+    assert blocked.messages.len == 1
+    assert match blocked.messages[0] {
+        Msg.DismissDialog => true
+        _ => false
+    }
+    // Tab traps focus strictly inside dialog buttons (dlg_ok <-> dlg_cancel).
+    testing.press_key_view<Msg>(rt, event.Key.Tab)?
+    assert gui.has_focus<Msg>(rt, "dlg_ok")
+    testing.press_key_view<Msg>(rt, event.Key.Tab)?
+    assert gui.has_focus<Msg>(rt, "dlg_cancel")
+    testing.press_key_view<Msg>(rt, event.Key.Tab)?
+    assert gui.has_focus<Msg>(rt, "dlg_ok")
+    // Escape dismisses dialog without exiting.
+    let esc = testing.press_key_view<Msg>(rt, event.Key.Escape)?
+    assert not esc.exit
+    assert esc.messages.len == 1
+    assert match esc.messages[0] {
+        Msg.DismissDialog => true
+        _ => false
+    }
+    return Ok(())
+}
+
+fn test_toast() -> Result<(), error.GuiError> {
+    let size = geom.Size { w: 500.0, h: 320.0 }
+    let node = ui.column<Msg>([ui.text<Msg>("Main", ui.Text {}), ui.toast<Msg>("File exported", ui.Toast<Msg> { key: Some("t1"), duration: Some(time.ms(250)), on_dismiss: Some(Msg.DismissToast) })], ui.Column { width: layout.Length.Fill(1.0), height: layout.Length.Fill(1.0) })
+    let mut rt = gui.mount_view<Msg>(node, size, style.ThemeMode.Light)?
+    assert testing.find_view<Msg>(rt, "t1") != none
+    // Manual dismiss button works.
+    let clicked = testing.click_view<Msg>(rt, "t1:dismiss")?
+    assert clicked.len == 1
+    assert match clicked[0] {
+        Msg.DismissToast => true
+        _ => false
+    }
+    // Deterministic frame-time auto-dismiss after duration.
+    let r1 = testing.advance_view<Msg>(rt, time.ms(100))?
+    assert r1.messages.len == 0
+    let r2 = testing.advance_view<Msg>(rt, time.ms(160))?
+    assert r2.messages.len == 1
+    assert match r2.messages[0] {
+        Msg.DismissToast => true
+        _ => false
+    }
+    return Ok(())
+}
+
+fn anim_box_view(width: f32, tint: color.Color, spring_x: f32) -> ui.Node<Msg> {
+    return ui.column<Msg>([ui.animate<Msg>(ui.container<Msg>(ui.spacer<Msg>(ui.Spacer {}), ui.Container { background: Some(tint), width: layout.Length.Pixels(width), height: layout.Length.Pixels(40.0) }), anim.Motion.Timed(anim.Transition { duration: time.ms(200), easing: anim.Easing.Linear }), ui.Animate { key: Some("timed_box"), property: ui.AnimatedProperty.All }), ui.animate<Msg>(ui.container<Msg>(ui.spacer<Msg>(ui.Spacer {}), ui.Container { background: Some(color.hex(0x9333EA)), width: layout.Length.Pixels(60.0), height: layout.Length.Pixels(40.0) }), anim.Motion.Spring(anim.Spring { stiffness: 200.0, damping: 24.0, mass: 1.0 }), ui.Animate { key: Some("spring_box"), margin: geom.Insets { left: spring_x }, property: ui.AnimatedProperty.Bounds })], ui.Column { gap: 10.0, padding: geom.uniform_insets(10.0), width: layout.Length.Fill(1.0), height: layout.Length.Fill(1.0) })
+}
+
+fn test_animate_deterministic() -> Result<(), error.GuiError> {
+    let size = geom.Size { w: 400.0, h: 200.0 }
+    let mut rt = gui.mount_view<Msg>(anim_box_view(100.0, color.hex(0x2563EB), 0.0), size, style.ThemeMode.Light)?
+    let b0 = testing.find_view<Msg>(rt, "timed_box") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "missing timed_box" })
+    assert abs_f32(b0.bounds.w - 100.0) < 0.5
+    assert not gui.has_active_animations<Msg>(rt)
+    let img_start = testing.render_view<Msg>(rt)?
+    // Retarget timed box (100 -> 200) and spring box (left 0 -> 100).
+    gui.update_view<Msg>(rt, anim_box_view(200.0, color.hex(0x16A34A), 100.0), cmd.empty<Msg>())?
+    assert gui.has_active_animations<Msg>(rt)
+    let b_t0 = testing.find_view<Msg>(rt, "timed_box") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "missing timed_box at t=0" })
+    assert abs_f32(b_t0.bounds.w - 100.0) < 0.5
+    // Advance exactly 100 ms (50% of 200 ms linear transition).
+    testing.advance_view<Msg>(rt, time.ms(100))?
+    let b_mid = testing.find_view<Msg>(rt, "timed_box") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "missing timed_box at mid" })
+    assert abs_f32(b_mid.bounds.w - 150.0) < 0.5
+    assert not testing.snapshot_view<Msg>(rt, img_start, 0.0)?
+    // Advance another 100 ms -> timed box reaches 200.0 exactly.
+    testing.advance_view<Msg>(rt, time.ms(100))?
+    let b_end = testing.find_view<Msg>(rt, "timed_box") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "missing timed_box at end" })
+    assert abs_f32(b_end.bounds.w - 200.0) < 0.5
+    // Step spring to settle deterministically.
+    let mut step: i64 = 0
+    while step < 90 {
+        testing.advance_view<Msg>(rt, time.ms(16))?
+        step += 1
+    }
+    assert not gui.has_active_animations<Msg>(rt)
+    let s_end = testing.find_view<Msg>(rt, "spring_box") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "missing spring_box" })
+    assert abs_f32(s_end.bounds.x - 110.0) < 1.0
+    return Ok(())
+}
+
+fn test_canvas_paint() -> Result<(), error.GuiError> {
+    let size = geom.Size { w: 480.0, h: 360.0 }
+    let mut state = State { active_tab: 0, brush_color: color.hex(0xDC2626), brush_width: 10.0 }
+    let mut rt = gui.mount_view<Msg>(view(state, 0.0, 200.0, 0.0, 200.0), size, style.ThemeMode.Light)?
+    let canvas_info = testing.find_view<Msg>(rt, "paint_canvas") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "missing paint_canvas" })
+    let ox = canvas_info.bounds.x
+    let oy = canvas_info.bounds.y
+    assert oy > 40.0
+    let before = testing.render_view<Msg>(rt)?
+    // Simulate a brush stroke in window coordinates -> verify canvas-local coordinates.
+    let r_down = testing.pointer_view<Msg>(rt, event.PointerAction.Down, geom.Point { x: ox + 30.0, y: oy + 30.0 }, Some(event.PointerButton.Primary))?
+    match r_down.canvas_pointer {
+        Some(cp) => {
+            assert cp.key == "paint_canvas"
+            assert abs_f32(cp.event.position.x - 30.0) < 0.5 and abs_f32(cp.event.position.y - 30.0) < 0.5
+            handle_canvas_pointer(state, cp.event)
+        }
+        none => return Err(error.GuiError { kind: error.ErrorKind.Other, message: "expected canvas Down event" })
+    }
+    let r_move = testing.pointer_view<Msg>(rt, event.PointerAction.Move, geom.Point { x: ox + 130.0, y: oy + 80.0 }, Some(event.PointerButton.Primary))?
+    match r_move.canvas_pointer {
+        Some(cp) => {
+            assert abs_f32(cp.event.position.x - 130.0) < 0.5 and abs_f32(cp.event.position.y - 80.0) < 0.5
+            handle_canvas_pointer(state, cp.event)
+        }
+        none => return Err(error.GuiError { kind: error.ErrorKind.Other, message: "expected canvas Move event" })
+    }
+    let r_up = testing.pointer_view<Msg>(rt, event.PointerAction.Up, geom.Point { x: ox + 130.0, y: oy + 80.0 }, Some(event.PointerButton.Primary))?
+    match r_up.canvas_pointer {
+        Some(cp) => {
+            handle_canvas_pointer(state, cp.event)
+        }
+        none => return Err(error.GuiError { kind: error.ErrorKind.Other, message: "expected canvas Up event" })
+    }
+    assert state.strokes.len == 1 and not state.drawing
+    gui.update_view<Msg>(rt, view(state, 0.0, 200.0, 0.0, 200.0), cmd.empty<Msg>())?
+    assert not testing.snapshot_view<Msg>(rt, before, 0.0)?
+    // Check painted pixel near stroke midpoint is red (R > 180, B < 80).
+    let after = testing.render_view<Msg>(rt)?
+    let px = i64(ox + 80.0)
+    let py = i64(oy + 55.0)
+    let pixels = image.rgba(after)
+    let offset = (py * image.width(after) + px) * 4
+    assert pixels[offset] > 180 and pixels[offset + 2] < 80
+    return Ok(())
+}
+
+fn center_of(rect: geom.Rect) -> geom.Point {
+    return geom.Point { x: rect.x + rect.w * 0.5, y: rect.y + rect.h * 0.5 }
+}
+
+fn test_overlay_pointer_occlusion() -> Result<(), error.GuiError> {
+    let size = geom.Size { w: 620.0, h: 420.0 }
+    let mut state = State { active_tab: 0 }
+    let mut rt = gui.mount_view<Msg>(view(state, 0.0, 200.0, 0.0, 200.0), size, style.ThemeMode.Light)?
+    let canvas = testing.find_view<Msg>(rt, "paint_canvas") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "missing paint_canvas" })
+    // 1. Open context menu over canvas and click "Clear Canvas" with real Down -> Up coordinates.
+    let anchor = geom.Point { x: canvas.bounds.x + 80.0, y: canvas.bounds.y + 60.0 }
+    testing.secondary_click_view<Msg>(rt, anchor)?
+    let clear_item = testing.find_view<Msg>(rt, "menu:Clear Canvas") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "missing context menu item" })
+    let item_pt = center_of(clear_item.bounds)
+    let r_down = testing.pointer_view<Msg>(rt, event.PointerAction.Down, item_pt, Some(event.PointerButton.Primary))?
+    assert r_down.canvas_pointer == none
+    let r_up = testing.pointer_view<Msg>(rt, event.PointerAction.Up, item_pt, Some(event.PointerButton.Primary))?
+    assert r_up.canvas_pointer == none
+    assert r_up.messages.len == 1
+    assert match r_up.messages[0] {
+        Msg.ClearCanvas => true
+        _ => false
+    }
+    assert testing.find_view<Msg>(rt, "menu:Clear Canvas") == none
+    // 2. Clicking outside an open context menu over the canvas dismisses it without starting a stroke.
+    testing.secondary_click_view<Msg>(rt, anchor)?
+    assert testing.find_view<Msg>(rt, "menu:Clear Canvas") != none
+    let outside_canvas = geom.Point { x: canvas.bounds.x + 15.0, y: canvas.bounds.y + 15.0 }
+    let o_down = testing.pointer_view<Msg>(rt, event.PointerAction.Down, outside_canvas, Some(event.PointerButton.Primary))?
+    assert o_down.canvas_pointer == none
+    let o_move = testing.pointer_view<Msg>(rt, event.PointerAction.Move, geom.Point { x: outside_canvas.x + 20.0, y: outside_canvas.y + 10.0 }, Some(event.PointerButton.Primary))?
+    assert o_move.canvas_pointer == none
+    let o_up = testing.pointer_view<Msg>(rt, event.PointerAction.Up, outside_canvas, Some(event.PointerButton.Primary))?
+    assert o_up.canvas_pointer == none
+    assert testing.find_view<Msg>(rt, "menu:Clear Canvas") == none
+    // 3. Open menu bar dropdown over canvas: Down -> Up on dropdown item must not leak to canvas;
+    //    clicking another menu bar trigger switches menus cleanly.
+    let file_btn = testing.find_view<Msg>(rt, "menu:File") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "missing File menu" })
+    let view_btn = testing.find_view<Msg>(rt, "menu:View") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "missing View menu" })
+    testing.pointer_view<Msg>(rt, event.PointerAction.Down, center_of(file_btn.bounds), Some(event.PointerButton.Primary))?
+    testing.pointer_view<Msg>(rt, event.PointerAction.Up, center_of(file_btn.bounds), Some(event.PointerButton.Primary))?
+    assert testing.find_view<Msg>(rt, "menu:Toggle Theme") != none
+    // Switch from File -> View menu via real coordinates.
+    testing.pointer_view<Msg>(rt, event.PointerAction.Down, center_of(view_btn.bounds), Some(event.PointerButton.Primary))?
+    testing.pointer_view<Msg>(rt, event.PointerAction.Up, center_of(view_btn.bounds), Some(event.PointerButton.Primary))?
+    assert testing.find_view<Msg>(rt, "menu:Open Dialog") != none
+    let dlg_item = testing.find_view<Msg>(rt, "menu:Open Dialog") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "missing Open Dialog item" })
+    let m_down = testing.pointer_view<Msg>(rt, event.PointerAction.Down, center_of(dlg_item.bounds), Some(event.PointerButton.Primary))?
+    assert m_down.canvas_pointer == none
+    let m_up = testing.pointer_view<Msg>(rt, event.PointerAction.Up, center_of(dlg_item.bounds), Some(event.PointerButton.Primary))?
+    assert m_up.canvas_pointer == none
+    assert m_up.messages.len == 1
+    assert match m_up.messages[0] {
+        Msg.OpenDialog => true
+        _ => false
+    }
+    // 4. Opening a context menu while canvas holds a capture releases the capture cleanly.
+    let start_pt = geom.Point { x: canvas.bounds.x + 30.0, y: canvas.bounds.y + 30.0 }
+    let cap_down = testing.pointer_view<Msg>(rt, event.PointerAction.Down, start_pt, Some(event.PointerButton.Primary))?
+    assert cap_down.canvas_pointer != none
+    testing.secondary_click_view<Msg>(rt, geom.Point { x: canvas.bounds.x + 90.0, y: canvas.bounds.y + 90.0 })?
+    let after_ctx_move = testing.pointer_view<Msg>(rt, event.PointerAction.Move, geom.Point { x: canvas.bounds.x + 110.0, y: canvas.bounds.y + 110.0 }, Some(event.PointerButton.Primary))?
+    assert after_ctx_move.canvas_pointer == none
+    let after_ctx_up = testing.pointer_view<Msg>(rt, event.PointerAction.Up, geom.Point { x: canvas.bounds.x + 20.0, y: canvas.bounds.y + 20.0 }, Some(event.PointerButton.Primary))?
+    assert after_ctx_up.canvas_pointer == none
+    // 5. Open popover over background buttons blocks background button clicks on Down -> Up.
+    state.active_tab = 2
+    state.popover_open = true
+    gui.update_view<Msg>(rt, view(state, 0.0, 200.0, 0.0, 200.0), cmd.empty<Msg>())?
+    let dlg_open_btn = testing.find_view<Msg>(rt, "dlg_open") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "missing dlg_open" })
+    testing.pointer_view<Msg>(rt, event.PointerAction.Down, center_of(dlg_open_btn.bounds), Some(event.PointerButton.Primary))?
+    let pop_outside = testing.pointer_view<Msg>(rt, event.PointerAction.Up, center_of(dlg_open_btn.bounds), Some(event.PointerButton.Primary))?
+    assert pop_outside.messages.len == 1
+    assert match pop_outside.messages[0] {
+        Msg.DismissPopover => true
+        _ => false
+    }
+    return Ok(())
+}
+
+fn test_scrollbar_interaction() -> Result<(), error.GuiError> {
+    // 1. Standard vertical scroll: track click + thumb drag + wheel integration.
+    let mut v_items: [ui.Node<Msg>] = []
+    let mut i: i64 = 0
+    while i < 40 {
+        v_items.push(ui.container<Msg>(ui.text<Msg>("Item {i}", ui.Text {}), ui.Container { width: layout.Length.Fill(1.0), height: layout.Length.Pixels(30.0) }))
+        i += 1
+    }
+    let v_node = ui.scroll<Msg>(ui.column<Msg>(v_items, ui.Column { width: layout.Length.Fill(1.0) }), ui.Scroll { key: Some("v_scroll"), axis: layout.Axis.Vertical, width: layout.Length.Fill(1.0), height: layout.Length.Fill(1.0) })
+    let mut rt_v = gui.mount_view<Msg>(v_node, geom.Size { w: 300.0, h: 200.0 }, style.ThemeMode.Light)?
+    let v_bar0 = testing.scrollbar_view<Msg>(rt_v, "v_scroll") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "missing vertical scrollbar" })
+    // Track click near bottom jumps scroll offset.
+    let v_track_click = geom.Point { x: v_bar0.track.x + v_bar0.track.w * 0.5, y: v_bar0.track.y + v_bar0.track.h * 0.75 }
+    let r_vtrack = testing.pointer_view<Msg>(rt_v, event.PointerAction.Down, v_track_click, Some(event.PointerButton.Primary))?
+    assert r_vtrack.scrolled != none
+    let off_after_track = gui.scroll_offset<Msg>(rt_v, "v_scroll")
+    assert off_after_track > 400.0
+    testing.pointer_view<Msg>(rt_v, event.PointerAction.Up, v_track_click, Some(event.PointerButton.Primary))?
+    // Wheel scroll works cleanly right after track click.
+    let r_wheel = testing.scroll_view<Msg>(rt_v, geom.Point { x: 100.0, y: 100.0 }, geom.Point { x: 0.0, y: -60.0 })?
+    assert r_wheel.scrolled != none
+    assert gui.scroll_offset<Msg>(rt_v, "v_scroll") < off_after_track
+    // 2. Standard horizontal scroll: thumb drag along X axis.
+    let mut h_items: [ui.Node<Msg>] = []
+    i = 0
+    while i < 20 {
+        h_items.push(ui.container<Msg>(ui.text<Msg>("Col {i}", ui.Text {}), ui.Container { width: layout.Length.Pixels(80.0), height: layout.Length.Pixels(60.0) }))
+        i += 1
+    }
+    let h_node = ui.scroll<Msg>(ui.row<Msg>(h_items, ui.Row { height: layout.Length.Fill(1.0) }), ui.Scroll { key: Some("h_scroll"), axis: layout.Axis.Horizontal, width: layout.Length.Fill(1.0), height: layout.Length.Fill(1.0) })
+    let mut rt_h = gui.mount_view<Msg>(h_node, geom.Size { w: 300.0, h: 100.0 }, style.ThemeMode.Light)?
+    let h_bar0 = testing.scrollbar_view<Msg>(rt_h, "h_scroll") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "missing horizontal scrollbar" })
+    let h_thumb_pt = center_of(h_bar0.thumb)
+    testing.pointer_view<Msg>(rt_h, event.PointerAction.Down, h_thumb_pt, Some(event.PointerButton.Primary))?
+    let r_hdrag = testing.pointer_view<Msg>(rt_h, event.PointerAction.Move, geom.Point { x: h_thumb_pt.x + 120.0, y: h_thumb_pt.y }, Some(event.PointerButton.Primary))?
+    assert r_hdrag.scrolled != none
+    testing.pointer_view<Msg>(rt_h, event.PointerAction.Up, geom.Point { x: h_thumb_pt.x + 120.0, y: h_thumb_pt.y }, Some(event.PointerButton.Primary))?
+    assert gui.scroll_offset<Msg>(rt_h, "h_scroll") > 500.0
+    // 3. 100,000-row virtual_table: thumb drag across deep rows without losing virtualization.
+    let size_t = geom.Size { w: 600.0, h: 360.0 }
+    let mut rt_t = gui.mount_view<Msg>(build_virtual_table_node(100000, 0.0, size_t.h, none, none), size_t, style.ThemeMode.Light)?
+    let t_bar0 = testing.scrollbar_view<Msg>(rt_t, "data_table") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "missing table scrollbar" })
+    let t_thumb = center_of(t_bar0.thumb)
+    testing.pointer_view<Msg>(rt_t, event.PointerAction.Down, t_thumb, Some(event.PointerButton.Primary))?
+    let target_y = t_bar0.track.y + t_bar0.track.h * 0.55
+    let r_tdrag = testing.pointer_view<Msg>(rt_t, event.PointerAction.Move, geom.Point { x: t_thumb.x, y: target_y }, Some(event.PointerButton.Primary))?
+    assert r_tdrag.scrolled != none
+    let t_off = gui.scroll_offset<Msg>(rt_t, "data_table")
+    assert t_off > 1200000.0
+    gui.update_view<Msg>(rt_t, build_virtual_table_node(100000, t_off, size_t.h, none, none), cmd.empty<Msg>())?
+    assert rt_t.frame.text_measurements < 120
+    testing.pointer_view<Msg>(rt_t, event.PointerAction.Up, geom.Point { x: t_thumb.x, y: target_y }, Some(event.PointerButton.Primary))?
+    // 4. 100,000-item virtual_list: track click + thumb drag.
+    let size_l = geom.Size { w: 320.0, h: 300.0 }
+    let mut rt_l = gui.mount_view<Msg>(build_virtual_list_node(100000, 0.0, size_l.h, none), size_l, style.ThemeMode.Light)?
+    let l_bar0 = testing.scrollbar_view<Msg>(rt_l, "data_list") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "missing list scrollbar" })
+    let l_click = geom.Point { x: l_bar0.track.x + l_bar0.track.w * 0.5, y: l_bar0.track.y + l_bar0.track.h * 0.5 }
+    testing.pointer_view<Msg>(rt_l, event.PointerAction.Down, l_click, Some(event.PointerButton.Primary))?
+    testing.pointer_view<Msg>(rt_l, event.PointerAction.Up, l_click, Some(event.PointerButton.Primary))?
+    let l_off = gui.scroll_offset<Msg>(rt_l, "data_list")
+    assert l_off > 1000000.0
+    gui.update_view<Msg>(rt_l, build_virtual_list_node(100000, l_off, size_l.h, none), cmd.empty<Msg>())?
+    assert rt_l.frame.text_measurements < 30
+    return Ok(())
+}
+
+fn test_row_selection() -> Result<(), error.GuiError> {
+    // 1. 100k virtual_list: real coordinate Down -> Up selects item #4, highlights it, and keeps it across scroll.
+    let size_l = geom.Size { w: 360.0, h: 300.0 }
+    let mut list_sel: i64? = none
+    let mut rt_l = gui.mount_view<Msg>(build_virtual_list_node(100000, 0.0, size_l.h, list_sel), size_l, style.ThemeMode.Light)?
+    let before_l = testing.render_view<Msg>(rt_l)?
+    let row4 = testing.find_view<Msg>(rt_l, "litem:4") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "missing litem:4" })
+    testing.pointer_view<Msg>(rt_l, event.PointerAction.Down, center_of(row4.bounds), Some(event.PointerButton.Primary))?
+    let r_sel_l = testing.pointer_view<Msg>(rt_l, event.PointerAction.Up, center_of(row4.bounds), Some(event.PointerButton.Primary))?
+    assert r_sel_l.messages.len == 1
+    match r_sel_l.messages[0] {
+        Msg.SelectListRow(id) => {
+            assert id == 4
+            list_sel = Some(id)
+        }
+        _ => return Err(error.GuiError { kind: error.ErrorKind.Other, message: "expected SelectListRow(4)" })
+    }
+    gui.update_view<Msg>(rt_l, build_virtual_list_node(100000, 0.0, size_l.h, list_sel), cmd.empty<Msg>())?
+    assert not testing.snapshot_view<Msg>(rt_l, before_l, 0.0)?
+    // Scroll away to row 50,000 and back to row 0 -> selection visual matches exact selected render.
+    let selected_l = testing.render_view<Msg>(rt_l)?
+    gui.set_scroll_offset<Msg>(rt_l, "data_list", 1400000.0)?
+    gui.update_view<Msg>(rt_l, build_virtual_list_node(100000, 1400000.0, size_l.h, list_sel), cmd.empty<Msg>())?
+    gui.set_scroll_offset<Msg>(rt_l, "data_list", 0.0)?
+    gui.update_view<Msg>(rt_l, build_virtual_list_node(100000, 0.0, size_l.h, list_sel), cmd.empty<Msg>())?
+    assert testing.snapshot_view<Msg>(rt_l, selected_l, 0.0)?
+    // 2. 100k virtual_table: real coordinate Down -> Up selects data ID #3, persists across scroll AND sort reversal.
+    let size_t = geom.Size { w: 600.0, h: 360.0 }
+    let mut sort: ui.TableSort? = none
+    let mut table_sel: i64? = none
+    let mut rt_t = gui.mount_view<Msg>(build_virtual_table_node(100000, 0.0, size_t.h, sort, table_sel), size_t, style.ThemeMode.Light)?
+    let before_t = testing.render_view<Msg>(rt_t)?
+    let trow3 = testing.find_view<Msg>(rt_t, "trow:3") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "missing trow:3" })
+    testing.pointer_view<Msg>(rt_t, event.PointerAction.Down, center_of(trow3.bounds), Some(event.PointerButton.Primary))?
+    let r_sel_t = testing.pointer_view<Msg>(rt_t, event.PointerAction.Up, center_of(trow3.bounds), Some(event.PointerButton.Primary))?
+    assert r_sel_t.messages.len == 1
+    match r_sel_t.messages[0] {
+        Msg.SelectTableRow(id) => {
+            assert id == 3
+            table_sel = Some(id)
+        }
+        _ => return Err(error.GuiError { kind: error.ErrorKind.Other, message: "expected SelectTableRow(3)" })
+    }
+    gui.update_view<Msg>(rt_t, build_virtual_table_node(100000, 0.0, size_t.h, sort, table_sel), cmd.empty<Msg>())?
+    assert not testing.snapshot_view<Msg>(rt_t, before_t, 0.0)?
+    // Reverse sort order (Descending): data ID #3 moves to bottom row index 99,996.
+    sort = Some(ui.TableSort { column: 0, direction: ui.SortDirection.Descending })
+    let bottom_offset = f32(99990 * 30)
+    gui.set_scroll_offset<Msg>(rt_t, "data_table", bottom_offset)?
+    let actual_off = gui.scroll_offset<Msg>(rt_t, "data_table")
+    gui.update_view<Msg>(rt_t, build_virtual_table_node(100000, actual_off, size_t.h, sort, table_sel), cmd.empty<Msg>())?
+    let sorted_row3 = testing.find_view<Msg>(rt_t, "trow:3") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "missing trow:3 after sort+scroll" })
+    assert sorted_row3.bounds.y >= 34.0
+    // Verify the highlight differs from unselected render of the same bottom viewport.
+    let with_sel = testing.render_view<Msg>(rt_t)?
+    gui.update_view<Msg>(rt_t, build_virtual_table_node(100000, actual_off, size_t.h, sort, none), cmd.empty<Msg>())?
+    assert not testing.snapshot_view<Msg>(rt_t, with_sel, 0.0)?
+    return Ok(())
+}
+
+fn test_single_click_spring() -> Result<(), error.GuiError> {
+    let size = geom.Size { w: 540.0, h: 360.0 }
+    let mut state = State { active_tab: 2 }
+    let mut rt = gui.mount_view<Msg>(view(state, 0.0, 200.0, 0.0, 200.0), size, style.ThemeMode.Light)?
+    assert gui.next_frame_timeout<Msg>(rt) == none
+    let btn = testing.find_view<Msg>(rt, "spring_toggle") ?? return Err(error.GuiError { kind: error.ErrorKind.Other, message: "missing spring_toggle" })
+    // Press (Down) emits zero messages; Release (Up) emits exactly one ToggleSpringBox.
+    let r_down = testing.pointer_view<Msg>(rt, event.PointerAction.Down, center_of(btn.bounds), Some(event.PointerButton.Primary))?
+    assert r_down.messages.len == 0
+    let r_up = testing.pointer_view<Msg>(rt, event.PointerAction.Up, center_of(btn.bounds), Some(event.PointerButton.Primary))?
+    assert r_up.messages.len == 1
+    let (next_state, command) = update(state, r_up.messages[0])
+    state = next_state
+    assert state.spring_right
+    gui.update_view<Msg>(rt, view(state, 0.0, 200.0, 0.0, 200.0), command)?
+    assert gui.next_frame_timeout<Msg>(rt) != none
+    let mut step: i64 = 0
+    while step < 120 and gui.has_pending_frames<Msg>(rt) {
+        testing.advance_view<Msg>(rt, time.ms(16))?
+        step += 1
+    }
+    assert not gui.has_active_animations<Msg>(rt)
+    assert gui.next_frame_timeout<Msg>(rt) == none
+    return Ok(())
+}
+
+fn smoke() -> Result<(), error.GuiError> {
+    test_virtual_list()?
+    println("  [ok] virtual_list (100k)")
+    test_virtual_table()?
+    println("  [ok] virtual_table (100k, fixed header, sort, resize)")
+    test_tabs()?
+    println("  [ok] tab_view")
+    test_split()?
+    println("  [ok] split")
+    test_tree()?
+    println("  [ok] tree")
+    test_menu_bar()?
+    println("  [ok] menu_bar")
+    test_context_menu()?
+    println("  [ok] context_menu")
+    test_popover()?
+    println("  [ok] popover")
+    test_tooltip()?
+    println("  [ok] tooltip")
+    test_dialog()?
+    println("  [ok] dialog")
+    test_toast()?
+    println("  [ok] toast")
+    test_animate_deterministic()?
+    println("  [ok] animate (timed + spring)")
+    test_canvas_paint()?
+    println("  [ok] canvas_view (paint + local pointer)")
+    test_overlay_pointer_occlusion()?
+    println("  [ok] overlay pointer occlusion & capture release")
+    test_scrollbar_interaction()?
+    println("  [ok] scrollbar drag & track click (scroll, virtual_list, virtual_table)")
+    test_row_selection()?
+    println("  [ok] virtual row selection (scroll + sort persistence)")
+    test_single_click_spring()?
+    println("  [ok] single-click spring & next_frame_timeout pacing")
+    println("M7 smoke test passed: all 17 widget, interaction & animation checks verified.")
+    return Ok(())
+}
+
+fn benchmark() -> Result<(), error.GuiError> {
+    let total_rows: i64 = 100000
+    let size = geom.Size { w: 720.0, h: 480.0 }
+    let mut rt = gui.mount_view<Msg>(build_virtual_table_node(total_rows, 0.0, size.h, none, Some(42)), size, style.ThemeMode.Light)?
+    let id = window.open(window.WindowOptions { title: "M7 100k Table Benchmark", width: size.w, height: size.h, visible: false })?
+    // Warm up renderer and font caches.
+    gfx.present(id, rt.frame.scene)?
+    gui.set_scroll_offset<Msg>(rt, "data_table", 300.0)?
+    gui.update_view<Msg>(rt, build_virtual_table_node(total_rows, 300.0, size.h, none, Some(42)), cmd.empty<Msg>())?
+    gfx.present(id, rt.frame.scene)?
+
+    let frames: i64 = 120
+    let mut total_us: i64 = 0
+    let mut max_us: i64 = 0
+    let mut drops_60: i64 = 0
+    let mut drops_120: i64 = 0
+    let mut i: i64 = 0
+    while i < frames {
+        let offset = f32((i + 1) * 15000)
+        let started = time.now()
+        gui.set_scroll_offset<Msg>(rt, "data_table", offset)?
+        let actual = gui.scroll_offset<Msg>(rt, "data_table")
+        gui.update_view<Msg>(rt, build_virtual_table_node(total_rows, actual, size.h, none, Some(42)), cmd.empty<Msg>())?
+        gfx.present(id, rt.frame.scene)?
+        let frame_us = started.elapsed().as_nanos() / 1000
+        total_us += frame_us
+        if frame_us > max_us {
+            max_us = frame_us
+        }
+        if frame_us > 16667 {
+            drops_60 += 1
+        }
+        if frame_us > 8333 {
+            drops_120 += 1
+        }
+        i += 1
+    }
+    window.close(id)?
+    let avg_ms = f64(total_us) / f64(frames) / 1000.0
+    let max_ms = f64(max_us) / 1000.0
+    let drop60_pct = f64(drops_60) * 100.0 / f64(frames)
+    let drop120_pct = f64(drops_120) * 100.0 / f64(frames)
+    println("M7 100,000-row virtual table scroll benchmark ({frames} frames):")
+    println("  avg_frame_ms: {avg_ms}")
+    println("  max_frame_ms: {max_ms}")
+    println("  drops_60hz: {drops_60}/{frames} ({drop60_pct}%)")
+    println("  drops_120hz: {drops_120}/{frames} ({drop120_pct}%)")
+    assert drop60_pct < 1.0
+    assert drop120_pct < 1.0
+    return Ok(())
+}
+
+fn process_event(id: window.WindowId, state: mut State, rt: mut gui.Runtime<Msg>, current: event.Event) -> Result<(bool, bool), error.GuiError> {
+    let reaction = gui.handle_view_event<Msg>(rt, id, current)?
+    if reaction.exit {
+        return Ok((true, false))
+    }
+    let mut redraw = reaction.redraw
+    let mut state_changed = false
+    match reaction.table_sort {
+        Some(sort_ev) => {
+            state.table_sort = Some(sort_ev.sort)
+            state.status = "Sorted column {sort_ev.sort.column}"
+            state_changed = true
+        }
+        none => {}
+    }
+    match reaction.canvas_pointer {
+        Some(cp) if cp.key == "paint_canvas" => {
+            if handle_canvas_pointer(state, cp.event) {
+                state_changed = true
+            }
+        }
+        _ => {}
+    }
+    for msg in reaction.messages {
+        let (next_state, command) = update(state, msg)
+        state = next_state
+        gui.update_view<Msg>(rt, view_for_runtime(state, rt), command)?
+        redraw = true
+        state_changed = false
+    }
+    if state_changed or reaction.scrolled != none and state.active_tab == 1 {
+        gui.update_view<Msg>(rt, view_for_runtime(state, rt), cmd.empty<Msg>())?
+        redraw = true
+    }
+    return Ok((false, redraw))
+}
+
+fn run_interactive() -> Result<(), error.GuiError> {
+    let size = geom.Size { w: 920.0, h: 640.0 }
+    let mut state = State {}
+    let mut rt = gui.mount_view<Msg>(view(state, 0.0, 260.0, 0.0, 480.0), size, style.ThemeMode.Light)?
+    let id = window.open(window.WindowOptions { title: "Avocet GUI — M7 Widgets, Canvas & Animation", width: size.w, height: size.h })?
+    gfx.present(id, rt.frame.scene)?
+    let mut last_tick = time.now()
+    let mut was_pending = gui.has_pending_frames<Msg>(rt)
+    let mut running = true
+    while running {
+        let timeout = gui.next_frame_timeout<Msg>(rt)
+        let mut redraw = false
+        match event.wait(timeout)? {
+            Some(first) => {
+                let (exit, need_draw) = process_event(id, state, rt, first)?
+                if exit {
+                    running = false
+                }
+                if need_draw {
+                    redraw = true
+                }
+                let mut draining = true
+                while running and draining {
+                    match event.poll()? {
+                        Some(next) => {
+                            let (exit2, need_draw2) = process_event(id, state, rt, next)?
+                            if exit2 {
+                                running = false
+                            }
+                            if need_draw2 {
+                                redraw = true
+                            }
+                        }
+                        none => {
+                            draining = false
+                        }
+                    }
+                }
+            }
+            none => {}
+        }
+        if running {
+            let now_pending = gui.has_pending_frames<Msg>(rt)
+            if now_pending and not was_pending {
+                // Animation or timer just started; start clock fresh without carrying idle time.
+                last_tick = time.now()
+            } else if now_pending {
+                let elapsed_ms = last_tick.elapsed().as_millis()
+                if elapsed_ms >= 8 {
+                    let clamped_ms = if elapsed_ms > 50 {
+                        50
+                    } else {
+                        elapsed_ms
+                    }
+                    last_tick = time.now()
+                    let anim_r = gui.advance_view<Msg>(rt, time.ms(clamped_ms))?
+                    if anim_r.redraw {
+                        redraw = true
+                    }
+                    for msg in anim_r.messages {
+                        let (next_state, command) = update(state, msg)
+                        state = next_state
+                        gui.update_view<Msg>(rt, view_for_runtime(state, rt), command)?
+                        redraw = true
+                    }
+                }
+            } else {
+                last_tick = time.now()
+            }
+            was_pending = gui.has_pending_frames<Msg>(rt)
+            if redraw {
+                gfx.present(id, rt.frame.scene)?
+            }
+        }
+    }
+    window.close(id)?
+    return Ok(())
+}
+
+pub fn main() -> i32 {
+    let mut is_smoke = false
+    let mut is_bench = false
+    for arg in env.args() {
+        if arg == "--smoke" {
+            is_smoke = true
+        }
+        if arg == "--bench" {
+            is_bench = true
+        }
+    }
+    let result = if is_smoke {
+        smoke()
+    } else if is_bench {
+        benchmark()
+    } else {
+        run_interactive()
+    }
+    return match result {
+        Ok(_) => 0
+        Err(err) => {
+            println("m7 error: {err.message}")
+            1
+        }
+    }
+}

@@ -24,6 +24,12 @@ pub struct Node<M> {
     editor_placeholder: str = ""
     drag: DragContent? = none
     drop: DragOperation? = none
+    tree_items: [TreeItem<M>] = []
+    menu_items: [MenuItem<M>] = []
+    dismiss: M? = none
+    table_columns: [TableColumn] = []
+    table_rows: [TableRow<M>] = []
+    table_sort: TableSort? = none
 }
 
 struct WidgetBox {
@@ -49,6 +55,10 @@ enum Visual {
     Surface(color.Color?, color.Color?, f32)
     Editor(editor.State, editor.Appearance)
     Card(bool)
+    TabHeader(str, bool)
+    Canvas(gfx.Scene)
+    MenuBarSurface
+    SelectableRow(bool)
 }
 
 enum Flow {
@@ -58,12 +68,27 @@ enum Flow {
     Grid([layout.Track], [layout.Track], f32, f32)
     Wrap(layout.Axis, f32, f32, layout.Align)
     Scroll(layout.Axis, bool)
+    Split(layout.Axis, f32)
+    Tree(f32)
+    MenuBar
+    ContextMenu
+    Popover(bool, Placement)
+    Tooltip(str, Placement)
+    Dialog(bool)
+    Toast(str, time.Duration?)
+    Animate(motion.Motion, AnimatedProperty)
+    VirtualList(i64, i64, f32)
+    VirtualTable(i64, i64, f32, f32)
 }
 
 enum Action<M> {
     None
     Focus
     Press(M)
+    ToggleTree(str)
+    OpenMenu(str, i64)
+    MenuAction(M)
+    SortTable(str, str, TableSort)
 }
 
 /// Visual emphasis for interactive widgets and indicators.
@@ -86,6 +111,60 @@ pub enum Placement {
 pub struct Tab<M> {
     pub title: str
     pub child: Node<M>
+}
+
+/// A value-based tab header, selection message, and panel content.
+pub struct TabItem<M> {
+    pub title: str
+    pub key: str? = none
+    pub on_select: M
+    pub child: Node<M>
+}
+
+/// Inclusive start and exclusive end indices of rows currently visible in a virtualized viewport.
+pub struct VisibleRange {
+    pub start: i64 = 0
+    pub end: i64 = 0
+}
+
+/// One row of cell widgets for a virtualized table, with optional selection state and message.
+pub struct TableRow<M> {
+    pub key: str? = none
+    pub cells: [Node<M>]
+    pub selected: bool = false
+    pub on_select: M? = none
+}
+
+/// Computes the visible row range (including overscan) for a virtualized list or table.
+pub fn visible_range(total_count: i64, row_height: f32, scroll_offset: f32, viewport_height: f32, overscan: i64 = 2) -> VisibleRange {
+    if total_count <= 0 or row_height <= 0.0 {
+        return VisibleRange { start: 0, end: 0 }
+    }
+    let safe_offset = maximum(0.0, scroll_offset)
+    let safe_viewport = maximum(row_height, viewport_height)
+    let pad = if overscan < 0 {
+        0
+    } else {
+        overscan
+    }
+    let raw_start = i64(safe_offset / row_height) - pad
+    let start = if raw_start < 0 {
+        0
+    } else if raw_start > total_count {
+        total_count
+    } else {
+        raw_start
+    }
+    let visible_rows = i64(safe_viewport / row_height) + 2 + pad * 2
+    let raw_end = start + visible_rows
+    let end = if raw_end > total_count {
+        total_count
+    } else if raw_end < start {
+        start
+    } else {
+        raw_end
+    }
+    return VisibleRange { start: start, end: end }
 }
 
 /// A tree row with an optional selection message and optional child rows.
@@ -730,6 +809,26 @@ pub struct Tabs {
 /// Shows the active tab and maps tab selection to messages.
 pub extern fn tabs<M>(tabs: [Tab<M>], active: i64, on_select: fn(i64) -> M, props: Tabs = Tabs {}) -> Node<M>
 
+/// Shows a tab bar and the active tab panel, sending the selected tab's message on click.
+pub fn tab_view<M>(items: [TabItem<M>], active: i64, props: Tabs = Tabs {}) -> Node<M> {
+    let mut headers: [Node<M>] = []
+    let mut index: i64 = 0
+    while index < i64(items.len) {
+        let item = items[index]
+        let is_active = index == active
+        headers.push(Node<M> { box: WidgetBox { key: item.key, label: Some(item.title), width: layout.Length.Auto, height: layout.Length.Auto, padding: geom.Insets { top: 8.0, right: 14.0, bottom: 8.0, left: 14.0 }, margin: geom.Insets {}, enabled: props.enabled, visible: true }, visual: Visual.TabHeader(item.title, is_active), action: Action.Press(item.on_select) })
+        index += 1
+    }
+    let bar = Node<M> { box: WidgetBox { key: none, label: none, width: layout.Length.Fill(1.0), height: layout.Length.Auto, padding: geom.Insets {}, margin: geom.Insets {}, enabled: props.enabled, visible: true }, visual: Visual.Empty, flow: Flow.Linear(layout.Axis.Horizontal, 4.0, layout.Align.Center, layout.Justify.Start), children: headers }
+    let line = divider<M>(Divider { width: layout.Length.Fill(1.0), height: layout.Length.Pixels(1.0) })
+    let mut parts: [Node<M>] = [bar, line]
+    if active >= 0 and active < i64(items.len) {
+        let panel = Node<M> { box: WidgetBox { key: none, label: none, width: layout.Length.Fill(1.0), height: layout.Length.Fill(1.0), padding: geom.Insets { top: 8.0 }, margin: geom.Insets {}, enabled: props.enabled, visible: true }, visual: Visual.Empty, flow: Flow.Overlay(layout.Align.Stretch, layout.Align.Stretch), children: [items[active].child] }
+        parts.push(panel)
+    }
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.Empty, flow: Flow.Linear(layout.Axis.Vertical, 0.0, layout.Align.Stretch, layout.Justify.Start), children: parts }
+}
+
 /// Split-pane options. Ratio is the first pane share from 0..1.
 pub struct Split<M> {
     pub key: str? = none
@@ -747,7 +846,9 @@ pub struct Split<M> {
 }
 
 /// Shows two panes with a draggable divider.
-pub extern fn split<M>(first: Node<M>, second: Node<M>, props: Split<M> = Split<M> {}) -> Node<M>
+pub fn split<M>(first: Node<M>, second: Node<M>, props: Split<M> = Split<M> {}) -> Node<M> {
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.Empty, flow: Flow.Split(props.axis, clamp(props.ratio, 0.05, 0.95)), children: [first, second] }
+}
 
 /// Hierarchical view options.
 pub struct Tree {
@@ -764,7 +865,9 @@ pub struct Tree {
 }
 
 /// Displays a tree with selectable nodes and expandable children.
-pub extern fn tree<M>(items: [TreeItem<M>], props: Tree = Tree {}) -> Node<M>
+pub fn tree<M>(items: [TreeItem<M>], props: Tree = Tree {}) -> Node<M> {
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.Empty, flow: Flow.Tree(maximum(8.0, props.indent)), tree_items: items }
+}
 
 /// Menu bar options.
 pub struct MenuBar {
@@ -780,7 +883,9 @@ pub struct MenuBar {
 }
 
 /// Displays menus whose actions send messages.
-pub extern fn menu_bar<M>(items: [MenuItem<M>], props: MenuBar = MenuBar {}) -> Node<M>
+pub fn menu_bar<M>(items: [MenuItem<M>], props: MenuBar = MenuBar {}) -> Node<M> {
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.MenuBarSurface, flow: Flow.MenuBar, menu_items: items }
+}
 
 /// Context menu options.
 pub struct ContextMenu {
@@ -796,7 +901,9 @@ pub struct ContextMenu {
 }
 
 /// Attaches an action menu to a secondary click or equivalent keyboard invocation.
-pub extern fn context_menu<M>(child: Node<M>, items: [MenuItem<M>], props: ContextMenu = ContextMenu {}) -> Node<M>
+pub fn context_menu<M>(child: Node<M>, items: [MenuItem<M>], props: ContextMenu = ContextMenu {}) -> Node<M> {
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.Empty, flow: Flow.ContextMenu, children: [child], menu_items: items }
+}
 
 /// Anchored overlay options. A dismissal can emit a message.
 pub struct Popover<M> {
@@ -815,7 +922,9 @@ pub struct Popover<M> {
 }
 
 /// Displays content relative to an anchor when opened.
-pub extern fn popover<M>(anchor: Node<M>, content: Node<M>, props: Popover<M> = Popover<M> {}) -> Node<M>
+pub fn popover<M>(anchor: Node<M>, content: Node<M>, props: Popover<M> = Popover<M> {}) -> Node<M> {
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.Empty, flow: Flow.Popover(props.open, props.placement), children: [anchor, content], dismiss: props.on_dismiss }
+}
 
 /// Tooltip positioning options.
 pub struct Tooltip {
@@ -832,7 +941,9 @@ pub struct Tooltip {
 }
 
 /// Displays contextual text when a child is hovered or focused.
-pub extern fn tooltip<M>(child: Node<M>, content: str, props: Tooltip = Tooltip {}) -> Node<M>
+pub fn tooltip<M>(child: Node<M>, content: str, props: Tooltip = Tooltip {}) -> Node<M> {
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.Empty, flow: Flow.Tooltip(content, props.placement), children: [child] }
+}
 
 /// In-app modal options. A dismissal can emit a message.
 pub struct Dialog<M> {
@@ -850,7 +961,9 @@ pub struct Dialog<M> {
 }
 
 /// Displays an in-app modal and confines keyboard focus to it while open.
-pub extern fn dialog<M>(content: Node<M>, props: Dialog<M> = Dialog<M> {}) -> Node<M>
+pub fn dialog<M>(content: Node<M>, props: Dialog<M> = Dialog<M> {}) -> Node<M> {
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.Empty, flow: Flow.Dialog(props.open), children: [content], dismiss: props.on_dismiss }
+}
 
 /// Transient notification options. Missing duration uses the theme default.
 pub struct Toast<M> {
@@ -868,7 +981,9 @@ pub struct Toast<M> {
 }
 
 /// Displays a notification and can send a message when dismissed.
-pub extern fn toast<M>(content: str, props: Toast<M> = Toast<M> {}) -> Node<M>
+pub fn toast<M>(content: str, props: Toast<M> = Toast<M> {}) -> Node<M> {
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.Empty, flow: Flow.Toast(content, props.duration), dismiss: props.on_dismiss }
+}
 
 /// Virtual list options. Row height must be positive and is measured in logical pixels.
 pub struct List {
@@ -887,6 +1002,26 @@ pub struct List {
 
 /// Builds visible rows and a small buffer by zero-based index.
 pub extern fn list<M>(item_count: i64, render_item: fn(i64) -> Node<M>, props: List = List {}) -> Node<M>
+
+/// Displays a virtualized slice of rows inside a scrollable viewport sized for total_count rows.
+pub fn virtual_list<M>(total_count: i64, start_index: i64, visible_items: [Node<M>], props: List = List {}) -> Node<M> {
+    let count = if total_count < 0 {
+        0
+    } else {
+        total_count
+    }
+    let start = if start_index < 0 {
+        0
+    } else {
+        start_index
+    }
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.Empty, flow: Flow.VirtualList(count, start, maximum(1.0, props.row_height)), children: visible_items }
+}
+
+/// Wraps a list item with themed selection highlighting and a click or keyboard selection message.
+pub fn list_row<M>(child: Node<M>, selected: bool, on_select: M, props: Container = Container {}) -> Node<M> {
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.SelectableRow(selected), flow: Flow.Overlay(layout.Align.Stretch, layout.Align.Stretch), children: [child], action: Action.Press(on_select) }
+}
 
 /// Virtual table options. The application owns row ordering in response to sort messages.
 pub struct Table<M> {
@@ -907,6 +1042,36 @@ pub struct Table<M> {
 /// Builds visible cells by zero-based row and column index, with fixed headers.
 pub extern fn table<M>(columns: [TableColumn], row_count: i64, render_cell: fn(i64, i64) -> Node<M>, props: Table<M> = Table<M> {}) -> Node<M>
 
+/// Options for a virtualized table with fixed headers, column resizing, and sorting.
+pub struct VirtualTable {
+    pub key: str? = none
+    pub width: layout.Length = layout.Length.Auto
+    pub height: layout.Length = layout.Length.Auto
+    pub padding: geom.Insets = geom.Insets {}
+    pub margin: geom.Insets = geom.Insets {}
+    pub enabled: bool = true
+    pub visible: bool = true
+    pub label: str? = none
+    pub row_height: f32 = 32.0
+    pub header_height: f32 = 36.0
+    pub sort: TableSort? = none
+}
+
+/// Displays a virtualized table with fixed headers, resizable columns, and sortable column headers.
+pub fn virtual_table<M>(columns: [TableColumn], total_rows: i64, start_row: i64, visible_rows: [TableRow<M>], props: VirtualTable = VirtualTable {}) -> Node<M> {
+    let count = if total_rows < 0 {
+        0
+    } else {
+        total_rows
+    }
+    let start = if start_row < 0 {
+        0
+    } else {
+        start_row
+    }
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.Empty, flow: Flow.VirtualTable(count, start, maximum(1.0, props.row_height), maximum(24.0, props.header_height)), table_columns: columns, table_rows: visible_rows, table_sort: props.sort }
+}
+
 /// Drawing surface options. Pointer positions are local to the drawing surface.
 pub struct Canvas {
     pub key: str? = none
@@ -922,6 +1087,11 @@ pub struct Canvas {
 
 /// Inserts a drawing scene and maps pointer events to optional messages.
 pub extern fn canvas<M>(scene: gfx.Scene, on_pointer: fn(event.PointerEvent) -> M?, props: Canvas = Canvas {}) -> Node<M>
+
+/// Embeds a drawing scene inside the widget tree and routes local pointer events through the view runtime.
+pub fn canvas_view<M>(scene: gfx.Scene, props: Canvas = Canvas {}) -> Node<M> {
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.Canvas(scene), action: Action.Focus }
+}
 
 /// Auxiliary window options. Use a stable key to retain window identity across updates.
 pub struct Window<M> {
@@ -1034,7 +1204,9 @@ pub struct Animate {
 }
 
 /// Animates the chosen visual properties across updates.
-pub extern fn animate<M>(child: Node<M>, transition: motion.Motion, props: Animate = Animate {}) -> Node<M>
+pub fn animate<M>(child: Node<M>, transition: motion.Motion, props: Animate = Animate {}) -> Node<M> {
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.Empty, flow: Flow.Animate(transition, props.property), children: [child] }
+}
 
 // The window runner and test harness use the same arranged scene and hit targets.
 pub struct Frame<M> {
@@ -1047,11 +1219,203 @@ pub struct Frame<M> {
 struct HitLayout<M> {
     targets: [Target<M>]
     scrolls: [ScrollTarget]
+    scrollbars: [ScrollbarTarget]
     shortcuts: [Shortcut<M>]
     editors: [EditorTarget]
     scopes: [FocusBoundary]
     drags: [DragRegion]
     drops: [DropRegion]
+    splits: [SplitTarget]
+    column_resizes: [ColumnResizeTarget]
+    canvases: [CanvasTarget]
+    context_menus: [ContextMenuRegion]
+    hovers: [HoverRegion]
+    dismisses: [DismissRegion<M>]
+    animations: [AnimatedTarget]
+    toasts: [ToastTarget<M>]
+    tree_defaults: [TreeToggle]
+    overlay_active: bool = false
+    overlay_target_start: i64 = 0
+    modal_active: bool = false
+    modal_target_start: i64 = 0
+}
+
+/// Stored ratio override for a split pane.
+pub struct SplitRatio {
+    pub target: str
+    pub value: f32
+}
+
+/// Stored expansion state override for a tree item.
+pub struct TreeToggle {
+    pub target: str
+    pub expanded: bool
+}
+
+/// Stored width override for a resizable table column.
+pub struct ColumnWidth {
+    pub table: str
+    pub column: i64
+    pub width: f32
+}
+
+/// Currently open menu bar dropdown.
+pub struct MenuPopup {
+    pub owner: str
+    pub index: i64
+}
+
+/// Currently open context menu and its anchor position.
+pub struct ContextPopup {
+    pub owner: str
+    pub position: geom.Point
+}
+
+/// Interpolated visual values for an active keyed animation.
+pub struct AnimatedValue {
+    pub target: str
+    pub bounds: geom.Rect
+    pub opacity: f32 = 1.0
+    pub color: color.Color? = none
+}
+
+/// View-runtime UI state supplied during layout and scene composition.
+pub struct ViewState {
+    pub offsets: [ScrollOffset]
+    pub splits: [SplitRatio]
+    pub trees: [TreeToggle]
+    pub columns: [ColumnWidth]
+    pub menu: MenuPopup?
+    pub context_menu: ContextPopup?
+    pub hovered: str?
+    pub animated: [AnimatedValue]
+}
+
+/// Returns an empty ViewState with no overrides or active overlays.
+pub fn empty_view_state() -> ViewState {
+    return ViewState { offsets: [], splits: [], trees: [], columns: [], menu: none, context_menu: none, hovered: none, animated: [] }
+}
+
+/// Scroll metrics for a scrollable widget, virtual list, or virtual table.
+pub struct ScrollInfo {
+    pub target: str
+    pub offset: f32
+    pub viewport: f32
+    pub limit: f32
+}
+
+/// Interactive scrollbar track and thumb geometry for vertical or horizontal scrolling.
+pub struct ScrollbarTarget {
+    pub identity: str
+    pub key: str?
+    pub axis: layout.Axis
+    pub track: geom.Rect
+    pub thumb: geom.Rect
+    pub offset: f32
+    pub viewport: f32
+    pub limit: f32
+}
+
+/// Interactive split divider target for drag resizing.
+pub struct SplitTarget {
+    pub identity: str
+    pub key: str
+    pub axis: layout.Axis
+    pub bounds: geom.Rect
+    pub divider: geom.Rect
+    pub ratio: f32
+}
+
+/// Interactive column header edge for drag resizing a table column.
+pub struct ColumnResizeTarget {
+    pub table: str
+    pub key: str
+    pub column: i64
+    pub min_width: f32
+    pub width: f32
+    pub divider: geom.Rect
+}
+
+/// Interactive canvas region and origin for local pointer translation.
+pub struct CanvasTarget {
+    pub identity: str
+    pub key: str
+    pub bounds: geom.Rect
+    pub origin: geom.Point
+}
+
+struct ContextMenuRegion {
+    identity: str
+    bounds: geom.Rect
+}
+
+struct HoverRegion {
+    identity: str
+    bounds: geom.Rect
+}
+
+struct DismissRegion<M> {
+    bounds: geom.Rect
+    on_dismiss: M?
+    modal: bool
+    closes_menus: bool
+}
+
+/// Snapshot of an animate node's layout target in the current frame.
+pub struct AnimatedTarget {
+    pub identity: str
+    pub motion: motion.Motion
+    pub property: AnimatedProperty
+    pub bounds: geom.Rect
+    pub opacity: f32
+    pub color: color.Color?
+}
+
+/// Active toast notification duration and optional dismissal message.
+pub struct ToastTarget<M> {
+    pub identity: str
+    pub duration: time.Duration?
+    pub on_dismiss: M?
+}
+
+/// Internal runtime effect triggered by clicking a stateful widget.
+pub enum WidgetEffect {
+    None
+    ToggleTree(str)
+    OpenMenu(str, i64)
+    CloseMenus
+    SortTable { table: str, key: str, sort: TableSort }
+}
+
+/// Result of attempting to dismiss active overlays via outside click or Escape.
+pub struct DismissOutcome<M> {
+    pub consumed: bool = false
+    pub close_menus: bool = false
+    pub messages: [M] = []
+}
+
+struct FlatTreeRow<M> {
+    identity: str
+    key: str?
+    label: str
+    depth: i64
+    has_children: bool
+    expanded: bool
+    on_select: M?
+}
+
+enum OverlayKind<M> {
+    Menu { items: [MenuItem<M>], anchor: geom.Point, closes_menus: bool }
+    Popover { content: Measured<M>, anchor: geom.Rect, placement: Placement, on_dismiss: M? }
+    Tooltip { content: str, key: str?, anchor: geom.Rect, placement: Placement }
+    Dialog { content: Measured<M>, key: str?, on_dismiss: M? }
+    Toast { identity: str, key: str?, content: str, duration: time.Duration?, on_dismiss: M? }
+}
+
+struct PendingOverlay<M> {
+    priority: i64
+    enabled: bool
+    kind: OverlayKind<M>
 }
 
 /// The payload and requested operation of a local drag.
@@ -1108,6 +1472,12 @@ pub struct HitInfo {
 pub struct Interaction<M> {
     pub focus: str
     pub messages: [M]
+    effect: WidgetEffect = WidgetEffect.None
+}
+
+/// Returns the internal widget state effect associated with an interaction.
+pub fn interaction_effect<M>(input: Interaction<M>) -> WidgetEffect {
+    return input.effect
 }
 
 pub struct ScrollOffset {
@@ -1125,9 +1495,11 @@ struct Target<M> {
 
 struct ScrollTarget {
     identity: str
+    key: str?
     bounds: geom.Rect
     axis: layout.Axis
     offset: f32
+    viewport: f32
     limit: f32
 }
 
@@ -1136,6 +1508,7 @@ struct Measured<M> {
     target: str
     size: geom.Size
     children: [Measured<M>]
+    cell_rows: [[Measured<M>]] = []
 }
 
 struct TextMeasurement {
@@ -1154,7 +1527,8 @@ struct Measurements {
 struct FrameOptions {
     theme: style.Theme
     focus: str?
-    offsets: [ScrollOffset]
+    viewport: geom.Rect
+    state: ViewState
 }
 
 fn maximum(a: f32, b: f32) -> f32 {
@@ -1348,6 +1722,10 @@ fn intrinsic(visual: Visual, size: geom.Size, theme: style.Theme, target: str, k
             let label_size = measure_text([span_text(label, body, family, none)], false, 0.0, target, keyed, history)?
             return Ok(geom.Size { w: label_size.w + 28.0, h: maximum(34.0, label_size.h + 12.0) })
         }
+        Visual.TabHeader(label, _) => {
+            let label_size = measure_text([span_text(label, body, family, none)], false, 0.0, target, keyed, history)?
+            return Ok(geom.Size { w: label_size.w + 28.0, h: maximum(34.0, label_size.h + 16.0) })
+        }
         Visual.Badge(label, _) => {
             let label_size = measure_text([span_text(label, theme.typography.caption_size, family, none)], false, 0.0, target, keyed, history)?
             return Ok(geom.Size { w: label_size.w + 16.0, h: label_size.h + 8.0 })
@@ -1360,6 +1738,8 @@ fn intrinsic(visual: Visual, size: geom.Size, theme: style.Theme, target: str, k
         Visual.Editor(_, look) => return Ok(geom.Size { w: 160.0, h: look.line_height })
         Visual.Divider(axis, thickness) => return Ok(size_on(axis, main_size(size, axis), thickness))
         Visual.Image(source, _) => return Ok(geom.Size { w: f32(img.width(source)), h: f32(img.height(source)) })
+        Visual.Canvas(_) => return Ok(geom.Size { w: 200.0, h: 150.0 })
+        Visual.MenuBarSurface => return Ok(geom.Size { w: size.w, h: 34.0 })
         _ => return Ok(geom.Size {})
     }
 }
@@ -1469,6 +1849,117 @@ fn total_tracks(sizes: [f32], gap: f32) -> f32 {
     return result
 }
 
+fn stored_tree_expanded(states: [TreeToggle], target: str, default_value: bool) -> bool {
+    for entry in states {
+        if entry.target == target {
+            return entry.expanded
+        }
+    }
+    return default_value
+}
+
+fn flatten_tree_into<M>(items: [TreeItem<M>], prefix: str, depth: i64, states: [TreeToggle], rows: mut [FlatTreeRow<M>]) {
+    let mut index: i64 = 0
+    for item in items {
+        let row_id = match item.key {
+            Some(key) => "key:{key}"
+            none => "{prefix}/{index}"
+        }
+        let child_list = item.children ?? []
+        let has_children = child_list.len > 0
+        let expanded = stored_tree_expanded(states, row_id, item.expanded)
+        rows.push(FlatTreeRow<M> { identity: row_id, key: item.key, label: item.label, depth: depth, has_children: has_children, expanded: expanded, on_select: item.on_select })
+        if has_children and expanded {
+            flatten_tree_into<M>(child_list, row_id, depth + 1, states, rows)
+        }
+        index += 1
+    }
+}
+
+fn stored_split_ratio(splits: [SplitRatio], target: str, fallback: f32) -> f32 {
+    for entry in splits {
+        if entry.target == target {
+            return clamp(entry.value, 0.05, 0.95)
+        }
+    }
+    return clamp(fallback, 0.05, 0.95)
+}
+
+fn stored_column_width(overrides: [ColumnWidth], table: str, column: i64) -> f32? {
+    for entry in overrides {
+        if entry.table == table and entry.column == column {
+            return Some(entry.width)
+        }
+    }
+    return none
+}
+
+fn stored_animation(animated: [AnimatedValue], target: str) -> AnimatedValue? {
+    for entry in animated {
+        if entry.target == target {
+            return Some(entry)
+        }
+    }
+    return none
+}
+
+fn resolve_column_widths(columns: [TableColumn], overrides: [ColumnWidth], table: str, available_w: f32) -> [f32] {
+    let count = i64(columns.len)
+    let mut widths: [f32] = []
+    if count == 0 {
+        return widths
+    }
+    let mut fixed_total: f32 = 0.0
+    let mut flex_weights: f32 = 0.0
+    let mut index: i64 = 0
+    while index < count {
+        let col = columns[index]
+        let min_w = maximum(32.0, col.min_width)
+        match stored_column_width(overrides, table, index) {
+            Some(w) => {
+                let clamped = maximum(min_w, w)
+                widths.push(clamped)
+                fixed_total += clamped
+            }
+            none => {
+                match col.width {
+                    layout.Length.Pixels(px) => {
+                        let clamped = maximum(min_w, px)
+                        widths.push(clamped)
+                        fixed_total += clamped
+                    }
+                    layout.Length.Fill(weight) => {
+                        widths.push(0.0)
+                        flex_weights += maximum(0.1, weight)
+                    }
+                    layout.Length.Auto => {
+                        widths.push(0.0)
+                        flex_weights += 1.0
+                    }
+                }
+            }
+        }
+        index += 1
+    }
+    if flex_weights > 0.0 {
+        let remaining = maximum(0.0, available_w - fixed_total)
+        index = 0
+        while index < count {
+            if widths[index] == 0.0 {
+                let col = columns[index]
+                let min_w = maximum(32.0, col.min_width)
+                let w_share = match col.width {
+                    layout.Length.Fill(weight) => maximum(0.1, weight)
+                    _ => 1.0
+                }
+                widths[index] = maximum(min_w, remaining * w_share / flex_weights)
+            }
+            index += 1
+        }
+    }
+    return widths
+}
+
 fn natural_size<M>(flow: Flow, children: [Measured<M>], available: geom.Size) -> geom.Size {
     match flow {
         Flow.Linear(axis, gap, _, _) => {
@@ -1517,6 +2008,27 @@ fn natural_size<M>(flow: Flow, children: [Measured<M>], available: geom.Size) ->
             }
             return size_on(axis, maximum(total_main, used), total_cross + depth)
         }
+        Flow.Split(axis, _) => {
+            let mut main: f32 = 6.0
+            let mut cross: f32 = 0.0
+            for child in children {
+                if child.node.box.visible {
+                    main += main_size(child.size, axis)
+                    cross = maximum(cross, cross_size(child.size, axis))
+                }
+            }
+            return size_on(axis, minimum(main_size(available, axis), main), minimum(cross_size(available, axis), cross))
+        }
+        Flow.Popover(_, _) => {
+            if children.len > 0 and children[0].node.box.visible {
+                return children[0].size
+            }
+            return geom.Size {}
+        }
+        Flow.Dialog(_) => return geom.Size {}
+        Flow.Toast(_, _) => return geom.Size {}
+        Flow.VirtualList(total, _, row_h) => return geom.Size { w: available.w, h: minimum(available.h, f32(total) * row_h) }
+        Flow.VirtualTable(total, _, row_h, header_h) => return geom.Size { w: available.w, h: minimum(available.h, header_h + f32(total) * row_h) }
         _ => {
             let mut size = geom.Size {}
             for child in children {
@@ -1530,8 +2042,9 @@ fn natural_size<M>(flow: Flow, children: [Measured<M>], available: geom.Size) ->
     }
 }
 
-fn measure<M>(node: Node<M>, available: geom.Size, theme: style.Theme, path: str, history: mut Measurements) -> Result<Measured<M>, error.GuiError> {
+fn measure<M>(node: Node<M>, available: geom.Size, theme: style.Theme, path: str, state: ViewState, history: mut Measurements) -> Result<Measured<M>, error.GuiError> {
     let mut children: [Measured<M>] = []
+    let mut cell_rows: [[Measured<M>]] = []
     if not node.box.visible {
         return Ok(Measured<M> { node: node, target: "", size: geom.Size {}, children: children })
     }
@@ -1551,17 +2064,57 @@ fn measure<M>(node: Node<M>, available: geom.Size, theme: style.Theme, path: str
         } else {
             "{path}/{index}"
         }
-        children.push(measure<M>(child, area, theme, child_path, history)?)
+        children.push(measure<M>(child, area, theme, child_path, state, history)?)
         index += 1
     }
-    let own = intrinsic(node.visual, area, theme, target, keyed, history)?
-    let content = if children.len == 0 {
-        geom.Size {}
-    } else {
-        natural_size<M>(node.flow, children, area)
+    let mut own = intrinsic(node.visual, area, theme, target, keyed, history)?
+    match node.flow {
+        Flow.Tree(_) => {
+            let mut flat: [FlatTreeRow<M>] = []
+            let tree_id = identity(node.box.key, path)
+            flatten_tree_into<M>(node.tree_items, tree_id, 0, state.trees, flat)
+            own = geom.Size { w: maximum(160.0, area.w), h: f32(flat.len) * 28.0 }
+        }
+        Flow.VirtualTable(_, _, row_h, _) => {
+            let table_id = identity(node.box.key, path)
+            let col_widths = resolve_column_widths(node.table_columns, state.columns, table_id, area.w)
+            let mut r: i64 = 0
+            for row in node.table_rows {
+                let mut row_cells: [Measured<M>] = []
+                let mut c: i64 = 0
+                for cell in row.cells {
+                    let cw = if c < i64(col_widths.len) {
+                        col_widths[c]
+                    } else {
+                        100.0
+                    }
+                    let cell_path = if cell.box.key != none {
+                        ""
+                    } else {
+                        "{path}/r{r}/c{c}"
+                    }
+                    row_cells.push(measure<M>(cell, geom.Size { w: maximum(0.0, cw - 12.0), h: row_h }, theme, cell_path, state, history)?)
+                    c += 1
+                }
+                cell_rows.push(row_cells)
+                r += 1
+            }
+        }
+        _ => {}
+    }
+    let content = match node.flow {
+        Flow.VirtualList(_, _, _) => natural_size<M>(node.flow, children, area)
+        Flow.VirtualTable(_, _, _, _) => natural_size<M>(node.flow, children, area)
+        Flow.Dialog(_) => geom.Size {}
+        Flow.Toast(_, _) => geom.Size {}
+        _ => if children.len == 0 {
+            geom.Size {}
+        } else {
+            natural_size<M>(node.flow, children, area)
+        }
     }
     let size = geom.Size { w: preferred(node.box.width, maximum(own.w, content.w) + edges.left + edges.right) + margin.left + margin.right, h: preferred(node.box.height, maximum(own.h, content.h) + edges.top + edges.bottom) + margin.top + margin.bottom }
-    return Ok(Measured<M> { node: node, target: target, size: size, children: children })
+    return Ok(Measured<M> { node: node, target: target, size: size, children: children, cell_rows: cell_rows })
 }
 
 fn identity(key: str?, path: str) -> str {
@@ -1753,6 +2306,45 @@ fn align_wrap_line(rectangles: mut [geom.Rect], first: i64, end: i64, axis: layo
     }
 }
 
+fn paint_selection_row(scene: mut gfx.Scene, bounds: geom.Rect, theme: style.Theme) {
+    let fill = color.mix(theme.palette.accent, theme.palette.background, 0.80)
+    paint_rect(scene, bounds, 0.0, fill)
+    paint_rect(scene, geom.Rect { x: bounds.x, y: bounds.y, w: 3.0, h: bounds.h }, 0.0, theme.palette.accent)
+}
+
+fn paint_and_register_scrollbar<M>(scene: mut gfx.Scene, hits: mut HitLayout<M>, identity: str, key: str?, axis: layout.Axis, area: geom.Rect, clip: geom.Rect, offset: f32, viewport_len: f32, total_len: f32, theme: style.Theme, active: bool) {
+    let limit = maximum(0.0, total_len - viewport_len)
+    if limit <= 0.0 {
+        return
+    }
+    let track_thick: f32 = 10.0
+    let depth = cross_size(size_of(area), axis)
+    let track_cross = maximum(0.0, depth - track_thick)
+    let track = along(area, axis, 0.0, track_cross, viewport_len, minimum(track_thick, depth))
+    let thumb_len = clamp(viewport_len * viewport_len / total_len, 24.0, viewport_len)
+    let travel = maximum(0.0, viewport_len - thumb_len)
+    let thumb_pos = if limit > 0.0 {
+        travel * offset / limit
+    } else {
+        0.0
+    }
+    let thumb = along(area, axis, thumb_pos, track_cross, thumb_len, minimum(track_thick, depth))
+    let track_tint = color.mix(theme.palette.surface, theme.palette.background, 0.40)
+    paint_rect(scene, track, 0.0, track_tint)
+    let pill = along(area, axis, thumb_pos + 1.0, track_cross + 2.0, maximum(4.0, thumb_len - 2.0), maximum(2.0, minimum(track_thick, depth) - 4.0))
+    let thumb_tint = color.mix(theme.palette.muted_text, theme.palette.border, 0.45)
+    paint_rect(scene, pill, 3.0, thumb_tint)
+    if active {
+        match geom.intersection(track, clip) {
+            Some(track_hit) => {
+                let thumb_hit = geom.intersection(thumb, clip) ?? thumb
+                hits.scrollbars.push(ScrollbarTarget { identity: identity, key: key, axis: axis, track: track_hit, thumb: thumb_hit, offset: offset, viewport: viewport_len, limit: limit })
+            }
+            none => {}
+        }
+    }
+}
+
 fn paint_rect(scene: mut gfx.Scene, bounds: geom.Rect, radius: f32, tint: color.Color) {
     if bounds.w > 0.0 and bounds.h > 0.0 {
         if radius > 0.0 {
@@ -1878,6 +2470,29 @@ fn paint_visual(scene: mut gfx.Scene, visual: Visual, bounds: geom.Rect, area: g
             paint_rect(scene, bounds, radius, palette.border)
             paint_rect(scene, geom.inset(bounds, geom.uniform_insets(1.0)), maximum(0.0, radius - 1.0), palette.surface)
         }
+        Visual.TabHeader(label, selected) => {
+            if selected {
+                paint_rect(scene, bounds, radius, palette.surface)
+                paint_rect(scene, geom.Rect { x: bounds.x + 6.0, y: bounds.y + maximum(0.0, bounds.h - 3.0), w: maximum(0.0, bounds.w - 12.0), h: 3.0 }, 1.5, palette.accent)
+            }
+            gfx.push_clip(scene, area)
+            paint_label(scene, label, geom.Rect { x: area.x, y: area.y + maximum(0.0, (area.h - body * 1.2) / 2.0), w: area.w, h: area.h }, theme, body, if selected and enabled {
+                palette.accent
+            } else {
+                foreground
+            })
+            gfx.pop_clip(scene)
+        }
+        Visual.MenuBarSurface => {
+            paint_rect(scene, bounds, 0.0, palette.surface)
+            paint_rect(scene, geom.Rect { x: bounds.x, y: bounds.y + maximum(0.0, bounds.h - 1.0), w: bounds.w, h: 1.0 }, 0.0, palette.border)
+        }
+        Visual.SelectableRow(selected) => {
+            if selected {
+                paint_selection_row(scene, bounds, theme)
+            }
+        }
+        Visual.Canvas(_) => {}
         Visual.Empty => {}
     }
 }
@@ -1888,6 +2503,7 @@ fn label_for(box: WidgetBox, visual: Visual) -> str? {
     }
     return match visual {
         Visual.Button(label, _) => Some(label)
+        Visual.TabHeader(label, _) => Some(label)
         Visual.Radio(label, _) => Some(label)
         Visual.Badge(label, _) => Some(label)
         Visual.Text(spans, _) => {
@@ -1910,20 +2526,124 @@ fn stored_offset(offsets: [ScrollOffset], target: str, limit: f32) -> f32 {
     return 0.0
 }
 
-fn visit<M>(item: Measured<M>, allocation: geom.Rect, clip: geom.Rect, is_root: bool, enabled: bool, scene: mut gfx.Scene, hits: mut HitLayout<M>, options: FrameOptions) -> Result<(), error.GuiError> {
+fn clamp_rect_to_viewport(rect: geom.Rect, viewport: geom.Rect) -> geom.Rect {
+    let mut x = rect.x
+    let mut y = rect.y
+    if x + rect.w > viewport.x + viewport.w {
+        x = viewport.x + viewport.w - rect.w
+    }
+    if y + rect.h > viewport.y + viewport.h {
+        y = viewport.y + viewport.h - rect.h
+    }
+    if x < viewport.x {
+        x = viewport.x
+    }
+    if y < viewport.y {
+        y = viewport.y
+    }
+    return geom.Rect { x: x, y: y, w: rect.w, h: rect.h }
+}
+
+fn placed_rect(anchor: geom.Rect, size: geom.Size, placement: Placement, gap: f32, viewport: geom.Rect) -> geom.Rect {
+    let raw = match placement {
+        Placement.Above => geom.Rect { x: anchor.x + (anchor.w - size.w) / 2.0, y: anchor.y - size.h - gap, w: size.w, h: size.h }
+        Placement.Below => geom.Rect { x: anchor.x + (anchor.w - size.w) / 2.0, y: anchor.y + anchor.h + gap, w: size.w, h: size.h }
+        Placement.Left => geom.Rect { x: anchor.x - size.w - gap, y: anchor.y + (anchor.h - size.h) / 2.0, w: size.w, h: size.h }
+        Placement.Right => geom.Rect { x: anchor.x + anchor.w + gap, y: anchor.y + (anchor.h - size.h) / 2.0, w: size.w, h: size.h }
+    }
+    return clamp_rect_to_viewport(raw, viewport)
+}
+
+fn property_animates_bounds(property: AnimatedProperty) -> bool {
+    return match property {
+        AnimatedProperty.All => true
+        AnimatedProperty.Bounds => true
+        _ => false
+    }
+}
+
+fn property_animates_opacity(property: AnimatedProperty) -> bool {
+    return match property {
+        AnimatedProperty.All => true
+        AnimatedProperty.Opacity => true
+        _ => false
+    }
+}
+
+fn property_animates_color(property: AnimatedProperty) -> bool {
+    return match property {
+        AnimatedProperty.All => true
+        AnimatedProperty.Color => true
+        _ => false
+    }
+}
+
+fn surface_color_of<M>(node: Node<M>) -> color.Color? {
+    return match node.visual {
+        Visual.Surface(background, _, _) => background
+        _ => none
+    }
+}
+
+fn with_surface_color<M>(item: Measured<M>, tint: color.Color) -> Measured<M> {
+    let mut next = item
+    let mut node = next.node
+    node.visual = match node.visual {
+        Visual.Surface(_, border, corner) => Visual.Surface(Some(tint), border, corner)
+        other => other
+    }
+    next.node = node
+    return next
+}
+
+fn is_overlay_flow(flow: Flow) -> bool {
+    return match flow {
+        Flow.Dialog(_) => true
+        Flow.Toast(_, _) => true
+        _ => false
+    }
+}
+
+fn next_sort_for(current: TableSort?, column: i64) -> TableSort {
+    match current {
+        Some(sort) if sort.column == column => {
+            return match sort.direction {
+                SortDirection.Ascending => TableSort { column: column, direction: SortDirection.Descending }
+                SortDirection.Descending => TableSort { column: column, direction: SortDirection.Ascending }
+            }
+        }
+        _ => return TableSort { column: column, direction: SortDirection.Ascending }
+    }
+}
+
+fn visit<M>(item: Measured<M>, allocation: geom.Rect, clip: geom.Rect, is_root: bool, enabled: bool, scene: mut gfx.Scene, hits: mut HitLayout<M>, overlays: mut [PendingOverlay<M>], options: FrameOptions) -> Result<(), error.GuiError> {
     let node = item.node
     if not node.box.visible {
         return Ok(())
     }
-    let bounds = geom.inset(allocation, node.box.margin)
-    let hit = geom.intersection(bounds, clip) ?? return Ok(())
-    let area = geom.inset(bounds, node.box.padding)
     let active = enabled and node.box.enabled
     let target = if node.box.key != none {
         identity(node.box.key, "")
     } else {
         item.target
     }
+    match node.flow {
+        Flow.Dialog(open) => {
+            if open and item.children.len > 0 {
+                overlays.push(PendingOverlay<M> { priority: 3, enabled: active, kind: OverlayKind.Dialog { content: item.children[0], key: node.box.key, on_dismiss: node.dismiss } })
+            }
+            return Ok(())
+        }
+        Flow.Toast(content, duration) => {
+            overlays.push(PendingOverlay<M> { priority: 4, enabled: active, kind: OverlayKind.Toast { identity: target, key: node.box.key, content: content, duration: duration, on_dismiss: node.dismiss } })
+            return Ok(())
+        }
+        _ => {}
+    }
+    let bounds = geom.inset(allocation, node.box.margin)
+    let hit = geom.intersection(bounds, clip) ?? return Ok(())
+    let area = geom.inset(bounds, node.box.padding)
+    let target_index = hits.targets.len
     if node.box.key != none or actionable<M>(node.action) {
         hits.targets.push(Target<M> { identity: target, key: node.box.key, bounds: bounds, info: HitInfo { bounds: hit, label: label_for(node.box, node.visual), enabled: active }, action: node.action })
     }
@@ -1960,6 +2680,463 @@ fn visit<M>(item: Measured<M>, allocation: geom.Rect, clip: geom.Rect, is_root: 
                 hits.editors.push(EditorTarget { identity: target, bounds: area, caret: caret })
             }
         }
+        Visual.Canvas(embedded) => {
+            let visible = geom.intersection(area, clip) ?? return Ok(())
+            gfx.push_clip(scene, visible)
+            gfx.push_transform(scene, geom.translation(area.x, area.y))
+            gfx.append(scene, embedded)
+            gfx.pop_transform(scene)
+            gfx.pop_clip(scene)
+            if active {
+                hits.canvases.push(CanvasTarget { identity: target, key: node.box.key ?? target, bounds: visible, origin: geom.Point { x: area.x, y: area.y } })
+            }
+        }
+        _ => {}
+    }
+    match node.flow {
+        Flow.Scroll(axis, show_bar) => {
+            let visible = geom.intersection(area, clip) ?? return Ok(())
+            let child = item.children[0]
+            let viewport = main_size(size_of(area), axis)
+            let length = maximum(viewport, main_size(child.size, axis))
+            let depth = cross_size(size_of(area), axis)
+            let limit = length - viewport
+            let offset = stored_offset(options.state.offsets, target, limit)
+            hits.scrolls.push(ScrollTarget { identity: target, key: node.box.key, bounds: visible, axis: axis, offset: offset, viewport: viewport, limit: limit })
+            gfx.push_clip(scene, visible)
+            visit<M>(child, along(area, axis, 0.0 - offset, 0.0, length, depth), visible, false, active, scene, hits, overlays, options)?
+            if show_bar and limit > 0.0 {
+                paint_and_register_scrollbar<M>(scene, hits, target, node.box.key, axis, area, visible, offset, viewport, length, options.theme, active)
+            }
+            gfx.pop_clip(scene)
+            return Ok(())
+        }
+        Flow.Split(axis, default_ratio) => {
+            if item.children.len < 2 {
+                return Ok(())
+            }
+            let ratio = stored_split_ratio(options.state.splits, target, default_ratio)
+            let divider_size: f32 = 6.0
+            let total_main = maximum(0.0, main_size(size_of(area), axis) - divider_size)
+            let cross = cross_size(size_of(area), axis)
+            let first_main = total_main * ratio
+            let second_main = maximum(0.0, total_main - first_main)
+            let first_rect = along(area, axis, 0.0, 0.0, first_main, cross)
+            let divider_rect = along(area, axis, first_main, 0.0, divider_size, cross)
+            let second_rect = along(area, axis, first_main + divider_size, 0.0, second_main, cross)
+            if active {
+                hits.splits.push(SplitTarget { identity: target, key: node.box.key ?? target, axis: axis, bounds: area, divider: divider_rect, ratio: ratio })
+            }
+            match geom.intersection(first_rect, clip) {
+                Some(first_clip) => {
+                    gfx.push_clip(scene, first_clip)
+                    visit<M>(item.children[0], first_rect, first_clip, false, active, scene, hits, overlays, options)?
+                    gfx.pop_clip(scene)
+                }
+                none => {}
+            }
+            paint_rect(scene, divider_rect, 0.0, options.theme.palette.border)
+            let grip_main: f32 = 2.0
+            let grip_cross = minimum(28.0, maximum(8.0, cross * 0.25))
+            paint_rect(scene, along(area, axis, first_main + 2.0, (cross - grip_cross) / 2.0, grip_main, grip_cross), 1.0, options.theme.palette.muted_text)
+            match geom.intersection(second_rect, clip) {
+                Some(second_clip) => {
+                    gfx.push_clip(scene, second_clip)
+                    visit<M>(item.children[1], second_rect, second_clip, false, active, scene, hits, overlays, options)?
+                    gfx.pop_clip(scene)
+                }
+                none => {}
+            }
+            return Ok(())
+        }
+        Flow.Tree(indent) => {
+            let mut flat: [FlatTreeRow<M>] = []
+            flatten_tree_into<M>(node.tree_items, target, 0, options.state.trees, flat)
+            let row_h: f32 = 28.0
+            let body = options.theme.typography.body_size
+            let ink = if active {
+                options.theme.palette.text
+            } else {
+                options.theme.palette.muted_text
+            }
+            let mut index: i64 = 0
+            for row in flat {
+                hits.tree_defaults.push(TreeToggle { target: row.identity, expanded: row.expanded })
+                let row_y = area.y + f32(index) * row_h
+                let row_rect = geom.Rect { x: area.x, y: row_y, w: area.w, h: row_h }
+                match geom.intersection(row_rect, clip) {
+                    Some(row_clip) => {
+                        let x_pad = f32(row.depth) * indent + 4.0
+                        let row_focused = active and (options.focus ?? "") == row.identity
+                        if row_focused {
+                            paint_rect(scene, row_rect, options.theme.corner_radius, options.theme.palette.surface)
+                        }
+                        if row.has_children {
+                            let toggle_rect = geom.Rect { x: area.x + x_pad, y: row_y, w: 20.0, h: row_h }
+                            let glyph = if row.expanded {
+                                "▾"
+                            } else {
+                                "▸"
+                            }
+                            paint_label(scene, glyph, geom.Rect { x: toggle_rect.x + 4.0, y: row_y + maximum(0.0, (row_h - body * 1.2) / 2.0), w: 16.0, h: row_h }, options.theme, body, options.theme.palette.muted_text)
+                            let toggle_key: str? = match row.key {
+                                Some(k) => Some("{k}:toggle")
+                                none => none
+                            }
+                            match geom.intersection(toggle_rect, row_clip) {
+                                Some(t_hit) => {
+                                    hits.targets.push(Target<M> { identity: "{row.identity}:toggle", key: toggle_key, bounds: toggle_rect, info: HitInfo { bounds: t_hit, label: Some(row.label), enabled: active }, action: Action.ToggleTree(row.identity) })
+                                }
+                                none => {}
+                            }
+                        }
+                        let label_x = area.x + x_pad + 22.0
+                        let label_rect = geom.Rect { x: label_x, y: row_y, w: maximum(0.0, area.x + area.w - label_x), h: row_h }
+                        gfx.push_clip(scene, row_clip)
+                        paint_label(scene, row.label, geom.Rect { x: label_rect.x, y: row_y + maximum(0.0, (row_h - body * 1.2) / 2.0), w: label_rect.w, h: row_h }, options.theme, body, ink)
+                        gfx.pop_clip(scene)
+                        let row_action: Action<M> = match row.on_select {
+                            Some(msg) => Action.Press(msg)
+                            none => if row.has_children {
+                                Action.ToggleTree(row.identity)
+                            } else {
+                                Action.Focus
+                            }
+                        }
+                        match geom.intersection(label_rect, row_clip) {
+                            Some(l_hit) => {
+                                hits.targets.push(Target<M> { identity: row.identity, key: row.key, bounds: row_rect, info: HitInfo { bounds: l_hit, label: Some(row.label), enabled: active }, action: row_action })
+                            }
+                            none => {}
+                        }
+                    }
+                    none => {}
+                }
+                index += 1
+            }
+            return Ok(())
+        }
+        Flow.MenuBar => {
+            let body = options.theme.typography.body_size
+            let mut x = area.x + 8.0
+            let mut index: i64 = 0
+            for entry in node.menu_items {
+                match entry {
+                    MenuItem.Submenu { label: label, items: sub_items } => {
+                        let w = maximum(56.0, f32(label.len) * body * 0.65 + 24.0)
+                        let btn_rect = geom.Rect { x: x, y: area.y + 2.0, w: w, h: maximum(28.0, area.h - 4.0) }
+                        let is_open = match options.state.menu {
+                            Some(popup) => popup.owner == target and popup.index == index
+                            none => false
+                        }
+                        if is_open {
+                            paint_rect(scene, btn_rect, options.theme.corner_radius, options.theme.palette.accent)
+                        }
+                        let ink = if is_open {
+                            options.theme.palette.accent_text
+                        } else if active {
+                            options.theme.palette.text
+                        } else {
+                            options.theme.palette.muted_text
+                        }
+                        paint_label(scene, label, geom.Rect { x: btn_rect.x + 10.0, y: btn_rect.y + maximum(0.0, (btn_rect.h - body * 1.2) / 2.0), w: maximum(0.0, btn_rect.w - 16.0), h: btn_rect.h }, options.theme, body, ink)
+                        match geom.intersection(btn_rect, clip) {
+                            Some(btn_hit) => {
+                                hits.targets.push(Target<M> { identity: "{target}:menu:{index}", key: Some("menu:{label}"), bounds: btn_rect, info: HitInfo { bounds: btn_hit, label: Some(label), enabled: active }, action: Action.OpenMenu(target, index) })
+                            }
+                            none => {}
+                        }
+                        if is_open {
+                            overlays.push(PendingOverlay<M> { priority: 1, enabled: active, kind: OverlayKind.Menu { items: sub_items, anchor: geom.Point { x: btn_rect.x, y: btn_rect.y + btn_rect.h + 2.0 }, closes_menus: true } })
+                        }
+                        x += w + 4.0
+                    }
+                    MenuItem.Action { label: label, message: message, enabled: item_enabled } => {
+                        let w = maximum(56.0, f32(label.len) * body * 0.65 + 24.0)
+                        let btn_rect = geom.Rect { x: x, y: area.y + 2.0, w: w, h: maximum(28.0, area.h - 4.0) }
+                        let ok = active and item_enabled
+                        let ink = if ok {
+                            options.theme.palette.text
+                        } else {
+                            options.theme.palette.muted_text
+                        }
+                        paint_label(scene, label, geom.Rect { x: btn_rect.x + 10.0, y: btn_rect.y + maximum(0.0, (btn_rect.h - body * 1.2) / 2.0), w: maximum(0.0, btn_rect.w - 16.0), h: btn_rect.h }, options.theme, body, ink)
+                        match geom.intersection(btn_rect, clip) {
+                            Some(btn_hit) => {
+                                hits.targets.push(Target<M> { identity: "{target}:action:{index}", key: Some("menu:{label}"), bounds: btn_rect, info: HitInfo { bounds: btn_hit, label: Some(label), enabled: ok }, action: Action.MenuAction(message) })
+                            }
+                            none => {}
+                        }
+                        x += w + 4.0
+                    }
+                    MenuItem.Separator => {
+                        paint_rect(scene, geom.Rect { x: x + 2.0, y: area.y + 6.0, w: 1.0, h: maximum(0.0, area.h - 12.0) }, 0.0, options.theme.palette.border)
+                        x += 8.0
+                    }
+                }
+                index += 1
+            }
+            return Ok(())
+        }
+        Flow.ContextMenu => {
+            if active {
+                hits.context_menus.push(ContextMenuRegion { identity: target, bounds: hit })
+            }
+            if item.children.len > 0 {
+                visit<M>(item.children[0], aligned<M>(item.children[0], area, layout.Align.Stretch, layout.Align.Stretch), clip, false, active, scene, hits, overlays, options)?
+            }
+            match options.state.context_menu {
+                Some(popup) if popup.owner == target => {
+                    overlays.push(PendingOverlay<M> { priority: 1, enabled: active, kind: OverlayKind.Menu { items: node.menu_items, anchor: popup.position, closes_menus: true } })
+                }
+                _ => {}
+            }
+            return Ok(())
+        }
+        Flow.Popover(open, placement) => {
+            if item.children.len > 0 {
+                let anchor_rect = aligned<M>(item.children[0], area, layout.Align.Stretch, layout.Align.Stretch)
+                visit<M>(item.children[0], anchor_rect, clip, false, active, scene, hits, overlays, options)?
+                if open and item.children.len > 1 {
+                    overlays.push(PendingOverlay<M> { priority: 1, enabled: active, kind: OverlayKind.Popover { content: item.children[1], anchor: anchor_rect, placement: placement, on_dismiss: node.dismiss } })
+                }
+            }
+            return Ok(())
+        }
+        Flow.Tooltip(content, placement) => {
+            if active {
+                hits.hovers.push(HoverRegion { identity: target, bounds: hit })
+            }
+            let first = hits.targets.len
+            if item.children.len > 0 {
+                let child_rect = aligned<M>(item.children[0], area, layout.Align.Stretch, layout.Align.Stretch)
+                visit<M>(item.children[0], child_rect, clip, false, active, scene, hits, overlays, options)?
+                let mut child_focused = focused
+                let focus_id = options.focus ?? ""
+                if focus_id != "" and not child_focused {
+                    let mut idx = first
+                    while idx < hits.targets.len {
+                        if hits.targets[idx].identity == focus_id {
+                            child_focused = true
+                        }
+                        idx += 1
+                    }
+                }
+                if (options.state.hovered ?? "") == target or child_focused {
+                    overlays.push(PendingOverlay<M> { priority: 2, enabled: active, kind: OverlayKind.Tooltip { content: content, key: node.box.key, anchor: child_rect, placement: placement } })
+                }
+            }
+            return Ok(())
+        }
+        Flow.Animate(motion, property) => {
+            if item.children.len == 0 {
+                return Ok(())
+            }
+            let raw_child = item.children[0]
+            let target_opacity: f32 = if raw_child.node.box.visible {
+                1.0
+            } else {
+                0.0
+            }
+            let target_color = surface_color_of<M>(raw_child.node)
+            hits.animations.push(AnimatedTarget { identity: target, motion: motion, property: property, bounds: area, opacity: target_opacity, color: target_color })
+            let mut draw_bounds = area
+            let mut draw_opacity = target_opacity
+            let mut draw_child = raw_child
+            match stored_animation(options.state.animated, target) {
+                Some(current) => {
+                    if property_animates_bounds(property) {
+                        draw_bounds = current.bounds
+                    }
+                    if property_animates_opacity(property) {
+                        draw_opacity = clamp(current.opacity, 0.0, 1.0)
+                    }
+                    if property_animates_color(property) {
+                        match current.color {
+                            Some(tint) => {
+                                draw_child = with_surface_color<M>(draw_child, tint)
+                            }
+                            none => {}
+                        }
+                    }
+                }
+                none => {}
+            }
+            if target_index < hits.targets.len {
+                let mut entry = hits.targets[target_index]
+                entry.bounds = draw_bounds
+                entry.info.bounds = geom.intersection(draw_bounds, clip) ?? draw_bounds
+                hits.targets[target_index] = entry
+            }
+            let use_layer = draw_opacity < 0.999
+            if use_layer {
+                gfx.push_layer(scene, draw_opacity)
+            }
+            visit<M>(draw_child, draw_bounds, clip, false, active, scene, hits, overlays, options)?
+            if use_layer {
+                gfx.pop_layer(scene)
+            }
+            return Ok(())
+        }
+        Flow.VirtualList(total_count, start_index, row_height) => {
+            let visible = geom.intersection(area, clip) ?? return Ok(())
+            let viewport = area.h
+            let total_height = maximum(viewport, f32(total_count) * row_height)
+            let limit = total_height - viewport
+            let offset = stored_offset(options.state.offsets, target, limit)
+            hits.scrolls.push(ScrollTarget { identity: target, key: node.box.key, bounds: visible, axis: layout.Axis.Vertical, offset: offset, viewport: viewport, limit: limit })
+            gfx.push_clip(scene, visible)
+            let bar_w: f32 = if limit > 0.0 {
+                12.0
+            } else {
+                0.0
+            }
+            let content_w = maximum(0.0, area.w - bar_w)
+            let mut idx: i64 = 0
+            for child in item.children {
+                let row_y = area.y + f32(start_index + idx) * row_height - offset
+                let row_rect = geom.Rect { x: area.x, y: row_y, w: content_w, h: row_height }
+                if row_rect.y < visible.y + visible.h and row_rect.y + row_rect.h > visible.y {
+                    visit<M>(child, row_rect, visible, false, active, scene, hits, overlays, options)?
+                }
+                idx += 1
+            }
+            if limit > 0.0 {
+                paint_and_register_scrollbar<M>(scene, hits, target, node.box.key, layout.Axis.Vertical, area, visible, offset, viewport, total_height, options.theme, active)
+            }
+            gfx.pop_clip(scene)
+            return Ok(())
+        }
+        Flow.VirtualTable(total_rows, start_row, row_height, header_height) => {
+            let visible = geom.intersection(area, clip) ?? return Ok(())
+            let col_count = i64(node.table_columns.len)
+            if col_count == 0 {
+                return Ok(())
+            }
+            let bar_w: f32 = 12.0
+            let table_w = maximum(0.0, area.w - bar_w)
+            let widths = resolve_column_widths(node.table_columns, options.state.columns, target, table_w)
+            let header_rect = geom.Rect { x: area.x, y: area.y, w: area.w, h: minimum(header_height, area.h) }
+            let body_h = maximum(0.0, area.h - header_rect.h)
+            let body_rect = geom.Rect { x: area.x, y: area.y + header_rect.h, w: area.w, h: body_h }
+            // Paint fixed header row.
+            match geom.intersection(header_rect, visible) {
+                Some(header_clip) => {
+                    gfx.push_clip(scene, header_clip)
+                    paint_rect(scene, header_rect, 0.0, options.theme.palette.surface)
+                    paint_rect(scene, geom.Rect { x: header_rect.x, y: header_rect.y + maximum(0.0, header_rect.h - 1.0), w: header_rect.w, h: 1.0 }, 0.0, options.theme.palette.border)
+                    let mut col_x = header_rect.x
+                    let mut c: i64 = 0
+                    let body_font = options.theme.typography.body_size
+                    while c < col_count {
+                        let col = node.table_columns[c]
+                        let cw = widths[c]
+                        let cell_rect = geom.Rect { x: col_x, y: header_rect.y, w: cw, h: header_rect.h }
+                        let suffix = match node.table_sort {
+                            Some(sort) if sort.column == c => match sort.direction {
+                                SortDirection.Ascending => " ▲"
+                                SortDirection.Descending => " ▼"
+                            }
+                            _ => ""
+                        }
+                        let title_text = "{col.title}{suffix}"
+                        paint_label(scene, title_text, geom.Rect { x: cell_rect.x + 8.0, y: cell_rect.y + maximum(0.0, (cell_rect.h - body_font * 1.2) / 2.0), w: maximum(0.0, cell_rect.w - 16.0), h: cell_rect.h }, options.theme, body_font, options.theme.palette.text)
+                        if col.sortable and active {
+                            let sort_rect = geom.Rect { x: cell_rect.x, y: cell_rect.y, w: maximum(0.0, cell_rect.w - 6.0), h: cell_rect.h }
+                            let header_key: str? = match node.box.key {
+                                Some(k) => Some("{k}:col:{c}")
+                                none => none
+                            }
+                            match geom.intersection(sort_rect, header_clip) {
+                                Some(h_hit) => {
+                                    hits.targets.push(Target<M> { identity: "{target}:col:{c}", key: header_key, bounds: sort_rect, info: HitInfo { bounds: h_hit, label: Some(col.title), enabled: active }, action: Action.SortTable(target, node.box.key ?? target, next_sort_for(node.table_sort, c)) })
+                                }
+                                none => {}
+                            }
+                        }
+                        if col.resizable and active {
+                            let resize_rect = geom.Rect { x: col_x + cw - 3.0, y: header_rect.y, w: 6.0, h: header_rect.h }
+                            paint_rect(scene, geom.Rect { x: col_x + cw - 1.0, y: header_rect.y + 6.0, w: 1.0, h: maximum(0.0, header_rect.h - 12.0) }, 0.0, options.theme.palette.border)
+                            match geom.intersection(resize_rect, header_clip) {
+                                Some(r_hit) => {
+                                    hits.column_resizes.push(ColumnResizeTarget { table: target, key: node.box.key ?? target, column: c, min_width: maximum(32.0, col.min_width), width: cw, divider: r_hit })
+                                }
+                                none => {}
+                            }
+                        }
+                        col_x += cw
+                        c += 1
+                    }
+                    gfx.pop_clip(scene)
+                }
+                none => {}
+            }
+            // Paint clipped virtualized body.
+            match geom.intersection(body_rect, visible) {
+                Some(body_clip) => {
+                    let total_height = maximum(body_h, f32(total_rows) * row_height)
+                    let limit = total_height - body_h
+                    let offset = stored_offset(options.state.offsets, target, limit)
+                    hits.scrolls.push(ScrollTarget { identity: target, key: node.box.key, bounds: body_clip, axis: layout.Axis.Vertical, offset: offset, viewport: body_h, limit: limit })
+                    gfx.push_clip(scene, body_clip)
+                    let mut r: i64 = 0
+                    while r < i64(item.cell_rows.len) {
+                        let global_row = start_row + r
+                        let row_y = body_rect.y + f32(global_row) * row_height - offset
+                        if row_y < body_clip.y + body_clip.h and row_y + row_height > body_clip.y {
+                            let row_rect = geom.Rect { x: body_rect.x, y: row_y, w: table_w, h: row_height }
+                            let row_meta = node.table_rows[r]
+                            if row_meta.selected {
+                                paint_selection_row(scene, row_rect, options.theme)
+                            } else if global_row % 2 == 1 {
+                                paint_rect(scene, row_rect, 0.0, options.theme.palette.surface)
+                            }
+                            paint_rect(scene, geom.Rect { x: body_rect.x, y: row_y + row_height - 1.0, w: table_w, h: 1.0 }, 0.0, options.theme.palette.border)
+                            if row_meta.on_select != none or row_meta.key != none {
+                                match geom.intersection(row_rect, body_clip) {
+                                    Some(row_hit) => {
+                                        let row_id = match row_meta.key {
+                                            Some(k) => "key:{k}"
+                                            none => "{target}:row:{global_row}"
+                                        }
+                                        let row_action: Action<M> = match row_meta.on_select {
+                                            Some(msg) => Action.Press(msg)
+                                            none => Action.None
+                                        }
+                                        hits.targets.push(Target<M> { identity: row_id, key: row_meta.key, bounds: row_rect, info: HitInfo { bounds: row_hit, label: none, enabled: active }, action: row_action })
+                                    }
+                                    none => {}
+                                }
+                            }
+                            let cells = item.cell_rows[r]
+                            let mut col_x = body_rect.x
+                            let mut c: i64 = 0
+                            while c < col_count and c < i64(cells.len) {
+                                let cw = widths[c]
+                                let cell_rect = geom.Rect { x: col_x + 6.0, y: row_y + 4.0, w: maximum(0.0, cw - 12.0), h: maximum(0.0, row_height - 8.0) }
+                                match geom.intersection(cell_rect, body_clip) {
+                                    Some(cell_clip) => {
+                                        gfx.push_clip(scene, cell_clip)
+                                        visit<M>(cells[c], cell_rect, cell_clip, false, active, scene, hits, overlays, options)?
+                                        gfx.pop_clip(scene)
+                                    }
+                                    none => {}
+                                }
+                                col_x += cw
+                                c += 1
+                            }
+                        }
+                        r += 1
+                    }
+                    if limit > 0.0 {
+                        paint_and_register_scrollbar<M>(scene, hits, target, node.box.key, layout.Axis.Vertical, body_rect, body_clip, offset, body_h, total_height, options.theme, active)
+                    }
+                    gfx.pop_clip(scene)
+                }
+                none => {}
+            }
+            return Ok(())
+        }
         _ => {}
     }
     let rectangles: [geom.Rect] = match node.flow {
@@ -1974,32 +3151,16 @@ fn visit<M>(item: Measured<M>, allocation: geom.Rect, clip: geom.Rect, is_root: 
             }
             slots
         }
-        Flow.Scroll(axis, show_bar) => {
-            let visible = geom.intersection(area, clip) ?? return Ok(())
-            let child = item.children[0]
-            let viewport = main_size(size_of(area), axis)
-            let length = maximum(viewport, main_size(child.size, axis))
-            let depth = cross_size(size_of(area), axis)
-            let limit = length - viewport
-            let offset = stored_offset(options.offsets, target, limit)
-            hits.scrolls.push(ScrollTarget { identity: target, bounds: visible, axis: axis, offset: offset, limit: limit })
-            gfx.push_clip(scene, visible)
-            visit<M>(child, along(area, axis, 0.0 - offset, 0.0, length, depth), visible, false, active, scene, hits, options)?
-            if show_bar and limit > 0.0 {
-                let thumb = maximum(8.0, viewport * viewport / length)
-                let position = (viewport - thumb) * offset / limit
-                paint_rect(scene, along(area, axis, position, maximum(0.0, depth - 4.0), thumb, 4.0), 2.0, options.theme.palette.border)
-            }
-            gfx.pop_clip(scene)
-            return Ok(())
-        }
+        _ => []
     }
     let mut index: i64 = 0
     let first = hits.targets.len
     for child in item.children {
-        let rect = rectangles[index]
-        if rect.x < clip.x + clip.w and rect.x + rect.w > clip.x and rect.y < clip.y + clip.h and rect.y + rect.h > clip.y {
-            visit<M>(child, rect, clip, false, active, scene, hits, options)?
+        if index < i64(rectangles.len) {
+            let rect = rectangles[index]
+            if is_overlay_flow(child.node.flow) or rect.x < clip.x + clip.w and rect.x + rect.w > clip.x and rect.y < clip.y + clip.h and rect.y + rect.h > clip.y {
+                visit<M>(child, rect, clip, false, active, scene, hits, overlays, options)?
+            }
         }
         index += 1
     }
@@ -2015,6 +3176,178 @@ fn visit<M>(item: Measured<M>, allocation: geom.Rect, clip: geom.Rect, is_root: 
     return Ok(())
 }
 
+fn render_menu_overlay<M>(items: [MenuItem<M>], anchor: geom.Point, enabled: bool, closes_menus: bool, scene: mut gfx.Scene, hits: mut HitLayout<M>, options: FrameOptions) {
+    let body = options.theme.typography.body_size
+    let item_h: f32 = 30.0
+    let sep_h: f32 = 9.0
+    let mut width: f32 = 160.0
+    let mut height: f32 = 8.0
+    for entry in items {
+        match entry {
+            MenuItem.Action { label: label, message: _, enabled: _ } => {
+                width = maximum(width, f32(label.len) * body * 0.65 + 32.0)
+                height += item_h
+            }
+            MenuItem.Submenu { label: label, items: _ } => {
+                width = maximum(width, f32(label.len) * body * 0.65 + 40.0)
+                height += item_h
+            }
+            MenuItem.Separator => {
+                height += sep_h
+            }
+        }
+    }
+    let panel = clamp_rect_to_viewport(geom.Rect { x: anchor.x, y: anchor.y, w: width, h: height }, options.viewport)
+    let radius = options.theme.corner_radius
+    paint_rect(scene, geom.Rect { x: panel.x, y: panel.y + 3.0, w: panel.w, h: panel.h }, radius, options.theme.palette.border)
+    paint_rect(scene, panel, radius, options.theme.palette.border)
+    paint_rect(scene, geom.inset(panel, geom.uniform_insets(1.0)), maximum(0.0, radius - 1.0), options.theme.palette.surface)
+    hits.dismisses.push(DismissRegion<M> { bounds: panel, on_dismiss: none, modal: false, closes_menus: closes_menus })
+    let mut y = panel.y + 4.0
+    let mut idx: i64 = 0
+    for entry in items {
+        match entry {
+            MenuItem.Action { label: label, message: message, enabled: item_enabled } => {
+                let row_rect = geom.Rect { x: panel.x + 4.0, y: y, w: maximum(0.0, panel.w - 8.0), h: item_h }
+                let ok = enabled and item_enabled
+                let ink = if ok {
+                    options.theme.palette.text
+                } else {
+                    options.theme.palette.muted_text
+                }
+                paint_label(scene, label, geom.Rect { x: row_rect.x + 10.0, y: row_rect.y + maximum(0.0, (row_rect.h - body * 1.2) / 2.0), w: maximum(0.0, row_rect.w - 16.0), h: row_rect.h }, options.theme, body, ink)
+                hits.targets.push(Target<M> { identity: "menu_item:{idx}:{label}", key: Some("menu:{label}"), bounds: row_rect, info: HitInfo { bounds: row_rect, label: Some(label), enabled: ok }, action: Action.MenuAction(message) })
+                y += item_h
+            }
+            MenuItem.Submenu { label: label, items: _ } => {
+                let row_rect = geom.Rect { x: panel.x + 4.0, y: y, w: maximum(0.0, panel.w - 8.0), h: item_h }
+                paint_label(scene, "{label} ▸", geom.Rect { x: row_rect.x + 10.0, y: row_rect.y + maximum(0.0, (row_rect.h - body * 1.2) / 2.0), w: maximum(0.0, row_rect.w - 16.0), h: row_rect.h }, options.theme, body, options.theme.palette.text)
+                y += item_h
+            }
+            MenuItem.Separator => {
+                paint_rect(scene, geom.Rect { x: panel.x + 8.0, y: y + 4.0, w: maximum(0.0, panel.w - 16.0), h: 1.0 }, 0.0, options.theme.palette.border)
+                y += sep_h
+            }
+        }
+        idx += 1
+    }
+}
+
+fn render_overlays<M>(overlays: [PendingOverlay<M>], scene: mut gfx.Scene, hits: mut HitLayout<M>, options: FrameOptions) -> Result<(), error.GuiError> {
+    let mut nested: [PendingOverlay<M>] = []
+    let mut toast_offset: f32 = 0.0
+    let mut pass: i64 = 1
+    while pass <= 4 {
+        for overlay in overlays {
+            if overlay.priority == pass {
+                match overlay.kind {
+                    OverlayKind.Menu { items: items, anchor: anchor, closes_menus: closes } => {
+                        if not hits.overlay_active {
+                            hits.overlay_active = true
+                            hits.overlay_target_start = hits.targets.len
+                        }
+                        render_menu_overlay<M>(items, anchor, overlay.enabled, closes, scene, hits, options)
+                    }
+                    OverlayKind.Popover { content: content, anchor: anchor, placement: placement, on_dismiss: on_dismiss } => {
+                        if not hits.overlay_active {
+                            hits.overlay_active = true
+                            hits.overlay_target_start = hits.targets.len
+                        }
+                        let w = maximum(80.0, content.size.w + 20.0)
+                        let h = maximum(36.0, content.size.h + 20.0)
+                        let box_rect = placed_rect(anchor, geom.Size { w: w, h: h }, placement, 6.0, options.viewport)
+                        let radius = options.theme.corner_radius
+                        paint_rect(scene, geom.Rect { x: box_rect.x, y: box_rect.y + 3.0, w: box_rect.w, h: box_rect.h }, radius, options.theme.palette.border)
+                        paint_rect(scene, box_rect, radius, options.theme.palette.border)
+                        paint_rect(scene, geom.inset(box_rect, geom.uniform_insets(1.0)), maximum(0.0, radius - 1.0), options.theme.palette.surface)
+                        let inner = geom.inset(box_rect, geom.uniform_insets(10.0))
+                        visit<M>(content, inner, options.viewport, false, overlay.enabled, scene, hits, nested, options)?
+                        hits.dismisses.push(DismissRegion<M> { bounds: box_rect, on_dismiss: on_dismiss, modal: false, closes_menus: false })
+                    }
+                    OverlayKind.Tooltip { content: content, key: key, anchor: anchor, placement: placement } => {
+                        let font_size = options.theme.typography.caption_size
+                        let w = maximum(64.0, f32(content.len) * font_size * 0.65 + 20.0)
+                        let h = maximum(26.0, font_size * 1.4 + 10.0)
+                        let tip_rect = placed_rect(anchor, geom.Size { w: w, h: h }, placement, 6.0, options.viewport)
+                        let radius = options.theme.corner_radius
+                        paint_rect(scene, tip_rect, radius, options.theme.palette.text)
+                        paint_label(scene, content, geom.Rect { x: tip_rect.x + 10.0, y: tip_rect.y + maximum(0.0, (tip_rect.h - font_size * 1.2) / 2.0), w: maximum(0.0, tip_rect.w - 16.0), h: tip_rect.h }, options.theme, font_size, options.theme.palette.background)
+                        match key {
+                            Some(k) => {
+                                hits.targets.push(Target<M> { identity: "tooltip:{k}", key: Some("{k}:tip"), bounds: tip_rect, info: HitInfo { bounds: tip_rect, label: Some(content), enabled: true }, action: Action.None })
+                            }
+                            none => {}
+                        }
+                    }
+                    OverlayKind.Dialog { content: content, key: key, on_dismiss: on_dismiss } => {
+                        hits.overlay_active = true
+                        hits.overlay_target_start = hits.targets.len
+                        hits.modal_active = true
+                        hits.modal_target_start = hits.targets.len
+                        paint_rect(scene, options.viewport, 0.0, color.rgba(0.0, 0.0, 0.0, 0.45))
+                        let max_w = maximum(200.0, options.viewport.w - 64.0)
+                        let max_h = maximum(120.0, options.viewport.h - 64.0)
+                        let w = minimum(max_w, maximum(280.0, content.size.w + 32.0))
+                        let h = minimum(max_h, maximum(120.0, content.size.h + 32.0))
+                        let modal_rect = geom.Rect { x: options.viewport.x + (options.viewport.w - w) / 2.0, y: options.viewport.y + (options.viewport.h - h) / 2.0, w: w, h: h }
+                        let radius = options.theme.corner_radius + 2.0
+                        paint_rect(scene, geom.Rect { x: modal_rect.x, y: modal_rect.y + 4.0, w: modal_rect.w, h: modal_rect.h }, radius, color.rgba(0.0, 0.0, 0.0, 0.25))
+                        paint_rect(scene, modal_rect, radius, options.theme.palette.border)
+                        paint_rect(scene, geom.inset(modal_rect, geom.uniform_insets(1.0)), maximum(0.0, radius - 1.0), options.theme.palette.surface)
+                        match key {
+                            Some(k) => {
+                                hits.targets.push(Target<M> { identity: "key:{k}", key: Some(k), bounds: modal_rect, info: HitInfo { bounds: modal_rect, label: none, enabled: overlay.enabled }, action: Action.None })
+                            }
+                            none => {}
+                        }
+                        let start_idx = hits.targets.len
+                        let inner = geom.inset(modal_rect, geom.uniform_insets(16.0))
+                        visit<M>(content, inner, modal_rect, false, overlay.enabled, scene, hits, nested, options)?
+                        hits.scopes.push(FocusBoundary { start: start_idx, end: hits.targets.len, trap: true, initial_focus: none })
+                        hits.dismisses.push(DismissRegion<M> { bounds: modal_rect, on_dismiss: on_dismiss, modal: true, closes_menus: false })
+                    }
+                    OverlayKind.Toast { identity: id, key: key, content: content, duration: duration, on_dismiss: on_dismiss } => {
+                        let body = options.theme.typography.body_size
+                        let has_btn = on_dismiss != none
+                        let w = minimum(maximum(220.0, options.viewport.w - 32.0), maximum(220.0, f32(content.len) * body * 0.65 + if has_btn {
+                            64.0
+                        } else {
+                            32.0
+                        }))
+                        let h: f32 = 42.0
+                        let toast_rect = geom.Rect { x: maximum(16.0, options.viewport.x + options.viewport.w - w - 16.0), y: maximum(16.0, options.viewport.y + options.viewport.h - h - 16.0 - toast_offset), w: w, h: h }
+                        toast_offset += h + 8.0
+                        let radius = options.theme.corner_radius
+                        paint_rect(scene, toast_rect, radius, options.theme.palette.text)
+                        paint_label(scene, content, geom.Rect { x: toast_rect.x + 14.0, y: toast_rect.y + maximum(0.0, (toast_rect.h - body * 1.2) / 2.0), w: maximum(0.0, toast_rect.w - 44.0), h: toast_rect.h }, options.theme, body, options.theme.palette.background)
+                        match key {
+                            Some(k) => {
+                                hits.targets.push(Target<M> { identity: id, key: Some(k), bounds: toast_rect, info: HitInfo { bounds: toast_rect, label: Some(content), enabled: overlay.enabled }, action: Action.None })
+                            }
+                            none => {}
+                        }
+                        match on_dismiss {
+                            Some(msg) => {
+                                let close_rect = geom.Rect { x: toast_rect.x + toast_rect.w - 30.0, y: toast_rect.y + 7.0, w: 24.0, h: 28.0 }
+                                paint_label(scene, "×", geom.Rect { x: close_rect.x + 6.0, y: close_rect.y + 4.0, w: 16.0, h: 20.0 }, options.theme, body, options.theme.palette.background)
+                                let close_key: str = match key {
+                                    Some(k) => "{k}:dismiss"
+                                    none => "toast:dismiss"
+                                }
+                                hits.targets.push(Target<M> { identity: "{id}:dismiss", key: Some(close_key), bounds: close_rect, info: HitInfo { bounds: close_rect, label: Some("Dismiss"), enabled: overlay.enabled }, action: Action.Press(msg) })
+                            }
+                            none => {}
+                        }
+                        hits.toasts.push(ToastTarget<M> { identity: id, duration: duration, on_dismiss: on_dismiss })
+                    }
+                }
+            }
+        }
+        pass += 1
+    }
+    return Ok(())
+}
+
 /// Arranges and records a declarative view using logical coordinates.
 pub fn compose<M>(node: Node<M>, size: geom.Size, theme: style.Theme, focus: str?, offsets: [ScrollOffset]) -> Result<Frame<M>, error.GuiError> {
     return compose_again<M>(node, size, theme, focus, offsets, none)
@@ -2022,26 +3355,41 @@ pub fn compose<M>(node: Node<M>, size: geom.Size, theme: style.Theme, focus: str
 
 /// Arranges a view and reuses unchanged text measurements from the previous frame.
 pub fn compose_again<M>(node: Node<M>, size: geom.Size, theme: style.Theme, focus: str?, offsets: [ScrollOffset], previous: Frame<M>?) -> Result<Frame<M>, error.GuiError> {
+    let mut state = empty_view_state()
+    state.offsets = offsets
+    return compose_with_state<M>(node, size, theme, focus, state, previous)
+}
+
+/// Arranges a view with full interactive widget, overlay, and animation state.
+pub fn compose_with_state<M>(node: Node<M>, size: geom.Size, theme: style.Theme, focus: str?, state: ViewState, previous: Frame<M>?) -> Result<Frame<M>, error.GuiError> {
     let bounds = geom.Rect { w: maximum(0.0, size.w), h: maximum(0.0, size.h) }
     let cached: [TextMeasurement] = match previous {
         Some(frame) => frame.measurements
         none => []
     }
     let mut history = Measurements { previous: cached, current: [], computed: 0 }
-    let measured = measure<M>(node, size_of(bounds), theme, "path:0", history)?
+    let measured = measure<M>(node, size_of(bounds), theme, "path:0", state, history)?
     let mut scene = gfx.scene()
-    let mut hits = HitLayout<M> { targets: [], scrolls: [], shortcuts: [], editors: [], scopes: [], drags: [], drops: [] }
+    let mut hits = HitLayout<M> { targets: [], scrolls: [], scrollbars: [], shortcuts: [], editors: [], scopes: [], drags: [], drops: [], splits: [], column_resizes: [], canvases: [], context_menus: [], hovers: [], dismisses: [], animations: [], toasts: [], tree_defaults: [] }
+    let mut overlays: [PendingOverlay<M>] = []
     paint_rect(scene, bounds, 0.0, theme.palette.background)
     let area = aligned<M>(measured, bounds, layout.Align.Stretch, layout.Align.Stretch)
-    visit<M>(measured, area, bounds, true, true, scene, hits, FrameOptions { theme: theme, focus: focus, offsets: offsets })?
+    let options = FrameOptions { theme: theme, focus: focus, viewport: bounds, state: state }
+    visit<M>(measured, area, bounds, true, true, scene, hits, overlays, options)?
+    if overlays.len > 0 {
+        render_overlays<M>(overlays, scene, hits, options)?
+    }
     return Ok(Frame<M> { scene: scene, text_measurements: history.computed, layout: hits, measurements: history.current })
 }
 
 fn keyed_target<M>(frame: Frame<M>, key: str) -> Target<M>? {
-    for target in frame.layout.targets {
+    let mut index = i64(frame.layout.targets.len) - 1
+    while index >= 0 {
+        let target = frame.layout.targets[index]
         if (target.key ?? "") == key and target.key != none {
             return Some(target)
         }
+        index -= 1
     }
     return none
 }
@@ -2072,8 +3420,234 @@ pub fn find_editor<M>(frame: Frame<M>, key: str) -> EditorTarget? {
     return none
 }
 
+/// Returns the scroll offset, viewport extent, and maximum offset for a keyed scrollable widget.
+pub fn scroll_info<M>(frame: Frame<M>, key: str) -> ScrollInfo? {
+    for viewport in frame.layout.scrolls {
+        if (viewport.key ?? "") == key and viewport.key != none {
+            return Some(ScrollInfo { target: viewport.identity, offset: viewport.offset, viewport: viewport.viewport, limit: viewport.limit })
+        }
+    }
+    return none
+}
+
+/// Reports whether an interactive overlay (dialog, menu, context menu, or popover) is open.
+pub fn has_blocking_overlay<M>(frame: Frame<M>) -> bool {
+    return frame.layout.overlay_active
+}
+
+/// Reports whether a logical position falls inside any active interactive overlay surface.
+pub fn overlay_contains<M>(frame: Frame<M>, position: geom.Point) -> bool {
+    for region in frame.layout.dismisses {
+        if geom.contains(region.bounds, position) {
+            return true
+        }
+    }
+    return false
+}
+
+/// Resolves a click on a top-level menu bar trigger when a non-modal menu dropdown is open.
+pub fn menu_bar_at<M>(frame: Frame<M>, position: geom.Point) -> Interaction<M>? {
+    if frame.layout.modal_active {
+        return none
+    }
+    let limit = if frame.layout.overlay_active {
+        frame.layout.overlay_target_start
+    } else {
+        frame.layout.targets.len
+    }
+    let mut index = i64(limit) - 1
+    while index >= 0 {
+        let target = frame.layout.targets[index]
+        if geom.contains(target.info.bounds, position) {
+            match target.action {
+                Action.OpenMenu(_, _) => return activate<M>(target)
+                _ => {}
+            }
+        }
+        index -= 1
+    }
+    return none
+}
+
+/// Returns the topmost interactive scrollbar track covering this position.
+pub fn scrollbar_at<M>(frame: Frame<M>, position: geom.Point) -> ScrollbarTarget? {
+    if frame.layout.overlay_active {
+        return none
+    }
+    let mut index = i64(frame.layout.scrollbars.len) - 1
+    while index >= 0 {
+        let bar = frame.layout.scrollbars[index]
+        if geom.contains(bar.track, position) {
+            return Some(bar)
+        }
+        index -= 1
+    }
+    return none
+}
+
+/// Returns the scrollbar track and thumb geometry for a keyed scrollable widget.
+pub fn scrollbar_info<M>(frame: Frame<M>, key: str) -> ScrollbarTarget? {
+    for bar in frame.layout.scrollbars {
+        if (bar.key ?? "") == key and bar.key != none {
+            return Some(bar)
+        }
+    }
+    return none
+}
+
+/// Returns the topmost split divider target covering this position.
+pub fn split_at<M>(frame: Frame<M>, position: geom.Point) -> SplitTarget? {
+    if frame.layout.overlay_active {
+        return none
+    }
+    let mut index = i64(frame.layout.splits.len) - 1
+    while index >= 0 {
+        let split = frame.layout.splits[index]
+        if geom.contains(split.divider, position) {
+            return Some(split)
+        }
+        index -= 1
+    }
+    return none
+}
+
+/// Returns the topmost resizable table column divider covering this position.
+pub fn column_resize_at<M>(frame: Frame<M>, position: geom.Point) -> ColumnResizeTarget? {
+    if frame.layout.overlay_active {
+        return none
+    }
+    let mut index = i64(frame.layout.column_resizes.len) - 1
+    while index >= 0 {
+        let col = frame.layout.column_resizes[index]
+        if geom.contains(col.divider, position) {
+            return Some(col)
+        }
+        index -= 1
+    }
+    return none
+}
+
+/// Returns the topmost canvas target covering this position.
+pub fn canvas_at<M>(frame: Frame<M>, position: geom.Point) -> CanvasTarget? {
+    if frame.layout.overlay_active {
+        return none
+    }
+    let mut index = i64(frame.layout.canvases.len) - 1
+    while index >= 0 {
+        let target = frame.layout.canvases[index]
+        if geom.contains(target.bounds, position) {
+            return Some(target)
+        }
+        index -= 1
+    }
+    return none
+}
+
+/// Finds a canvas target by its runtime identity.
+pub fn canvas_by_identity<M>(frame: Frame<M>, id: str) -> CanvasTarget? {
+    for target in frame.layout.canvases {
+        if target.identity == id {
+            return Some(target)
+        }
+    }
+    return none
+}
+
+/// Returns the topmost context-menu region identity covering this position.
+pub fn context_menu_at<M>(frame: Frame<M>, position: geom.Point) -> str? {
+    if frame.layout.modal_active or overlay_contains<M>(frame, position) {
+        return none
+    }
+    let mut index = i64(frame.layout.context_menus.len) - 1
+    while index >= 0 {
+        let region = frame.layout.context_menus[index]
+        if geom.contains(region.bounds, position) {
+            return Some(region.identity)
+        }
+        index -= 1
+    }
+    return none
+}
+
+/// Returns the topmost tooltip hover region identity covering this position.
+pub fn hover_at<M>(frame: Frame<M>, position: geom.Point) -> str? {
+    if frame.layout.overlay_active {
+        return none
+    }
+    let mut index = i64(frame.layout.hovers.len) - 1
+    while index >= 0 {
+        let region = frame.layout.hovers[index]
+        if geom.contains(region.bounds, position) {
+            return Some(region.identity)
+        }
+        index -= 1
+    }
+    return none
+}
+
+/// Checks whether a click outside active overlays should dismiss a modal, popover, or menu.
+pub fn dismiss_click<M>(frame: Frame<M>, position: geom.Point) -> DismissOutcome<M> {
+    if frame.layout.dismisses.len == 0 {
+        return DismissOutcome<M> {}
+    }
+    let mut index = i64(frame.layout.dismisses.len) - 1
+    while index >= 0 {
+        let region = frame.layout.dismisses[index]
+        if geom.contains(region.bounds, position) {
+            return DismissOutcome<M> {}
+        }
+        let mut msgs: [M] = []
+        match region.on_dismiss {
+            Some(msg) => msgs.push(msg)
+            none => {}
+        }
+        if region.modal or region.closes_menus or msgs.len > 0 {
+            return DismissOutcome<M> { consumed: true, close_menus: region.closes_menus, messages: msgs }
+        }
+        index -= 1
+    }
+    return DismissOutcome<M> {}
+}
+
+/// Checks whether pressing Escape should dismiss the topmost active overlay instead of exiting.
+pub fn dismiss_escape<M>(frame: Frame<M>) -> DismissOutcome<M> {
+    if frame.layout.dismisses.len == 0 {
+        return DismissOutcome<M> {}
+    }
+    let region = frame.layout.dismisses[i64(frame.layout.dismisses.len) - 1]
+    let mut msgs: [M] = []
+    match region.on_dismiss {
+        Some(msg) => msgs.push(msg)
+        none => {}
+    }
+    return DismissOutcome<M> { consumed: true, close_menus: region.closes_menus, messages: msgs }
+}
+
+/// Returns all animated target snapshots collected during the last compose pass.
+pub fn animated_targets<M>(frame: Frame<M>) -> [AnimatedTarget] {
+    return frame.layout.animations
+}
+
+/// Returns all active toast timers collected during the last compose pass.
+pub fn toast_targets<M>(frame: Frame<M>) -> [ToastTarget<M>] {
+    return frame.layout.toasts
+}
+
+/// Returns the default expanded state of a tree node in the current frame.
+pub fn default_tree_expanded<M>(frame: Frame<M>, target: str) -> bool {
+    for entry in frame.layout.tree_defaults {
+        if entry.target == target {
+            return entry.expanded
+        }
+    }
+    return false
+}
+
 /// Returns the topmost drag source covering this position.
 pub fn drag_at<M>(frame: Frame<M>, position: geom.Point) -> DragContent? {
+    if frame.layout.overlay_active {
+        return none
+    }
     let mut index = i64(frame.layout.drags.len) - 1
     while index >= 0 {
         let source = frame.layout.drags[index]
@@ -2144,6 +3718,16 @@ pub fn initial_focus<M>(frame: Frame<M>) -> str? {
 }
 
 fn tab_boundary<M>(frame: Frame<M>, focus: str?) -> FocusBoundary {
+    if frame.layout.modal_active {
+        let mut s = i64(frame.layout.scopes.len) - 1
+        while s >= 0 {
+            let scope = frame.layout.scopes[s]
+            if scope.trap {
+                return scope
+            }
+            s -= 1
+        }
+    }
     let mut index = 0
     for target in frame.layout.targets {
         if Some(target.identity) == focus and target.info.enabled {
@@ -2219,13 +3803,22 @@ fn activate<M>(target: Target<M>) -> Interaction<M>? {
         Action.None => none
         Action.Focus => Some(Interaction<M> { focus: target.identity, messages: [] })
         Action.Press(message) => Some(Interaction<M> { focus: target.identity, messages: [message] })
+        Action.ToggleTree(node_id) => Some(Interaction<M> { focus: target.identity, messages: [], effect: WidgetEffect.ToggleTree(node_id) })
+        Action.OpenMenu(owner, idx) => Some(Interaction<M> { focus: target.identity, messages: [], effect: WidgetEffect.OpenMenu(owner, idx) })
+        Action.MenuAction(message) => Some(Interaction<M> { focus: target.identity, messages: [message], effect: WidgetEffect.CloseMenus })
+        Action.SortTable(table_id, table_key, sort) => Some(Interaction<M> { focus: target.identity, messages: [], effect: WidgetEffect.SortTable { table: table_id, key: table_key, sort: sort } })
     }
 }
 
 /// Activates the topmost actionable widget at a logical position.
 pub fn click_at<M>(frame: Frame<M>, position: geom.Point) -> Interaction<M>? {
+    let floor = if frame.layout.overlay_active {
+        frame.layout.overlay_target_start
+    } else {
+        0
+    }
     let mut index = i64(frame.layout.targets.len) - 1
-    while index >= 0 {
+    while index >= floor {
         let target = frame.layout.targets[index]
         if geom.contains(target.info.bounds, position) {
             let result = activate<M>(target)
@@ -2258,6 +3851,9 @@ pub fn edit_key<M>(frame: Frame<M>, focus: str?, key: event.Key) -> [M] {
 
 /// Calculates a changed scroll offset for the innermost scrollable viewport.
 pub fn scroll_at<M>(frame: Frame<M>, position: geom.Point, delta: geom.Point) -> ScrollOffset? {
+    if frame.layout.modal_active or overlay_contains<M>(frame, position) {
+        return none
+    }
     let mut index = i64(frame.layout.scrolls.len) - 1
     while index >= 0 {
         let viewport = frame.layout.scrolls[index]
@@ -2275,4 +3871,15 @@ pub fn scroll_at<M>(frame: Frame<M>, position: geom.Point, delta: geom.Point) ->
         index -= 1
     }
     return none
+}
+
+test "visible_range clamps and includes overscan for 100k rows" {
+    let r0 = visible_range(100000, 32.0, 0.0, 320.0, 2)
+    assert r0.start == 0
+    assert r0.end == 16
+    let r_mid = visible_range(100000, 32.0, 32000.0, 320.0, 2)
+    assert r_mid.start == 998
+    assert r_mid.end == 1014
+    let r_end = visible_range(100000, 32.0, 3200000.0, 320.0, 2)
+    assert r_end.end == 100000
 }
