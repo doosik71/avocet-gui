@@ -26,10 +26,131 @@ pub struct App<S, M> {
 }
 
 /// Runs an application on the main thread. An explicit theme overrides theme_mode.
-pub extern fn run<S, M>(app: App<S, M>) -> Result<(), error.GuiError>
+pub fn run<S, M>(app: App<S, M>) -> Result<(), error.GuiError> {
+    let primary_id = window.open(app.window)?
+    let mut state = app.state
+    let view_fn = app.view
+    let update_fn = app.update
+    let initial_size = geom.Size { w: app.window.width, h: app.window.height }
+    let mut manager = mount_multi_view<M>(primary_id, view_fn(state), initial_size, false, app.theme_mode, app.theme)?
+    present_multi<M>(manager)?
+    let mut running = true
+    let mut last_tick = time.now()
+    let mut was_pending = multi_next_frame_timeout<M>(manager) != none or manager.primary.pending.len > 0
+    while running {
+        let has_queued = manager.primary.pending.len > 0
+        let timeout: time.Duration? = if has_queued {
+            Some(time.ms(16))
+        } else {
+            multi_next_frame_timeout<M>(manager)
+        }
+        let mut redraw = false
+        let mut collected: [M] = []
+        match event.wait(timeout)? {
+            Some(first) => {
+                let r1 = handle_app_multi_event<M>(manager, first)?
+                if r1.exit {
+                    running = false
+                }
+                if r1.redraw {
+                    redraw = true
+                }
+                for m in r1.messages {
+                    collected.push(m)
+                }
+                let mut draining = running
+                while draining {
+                    match event.poll()? {
+                        Some(next) => {
+                            let r2 = handle_app_multi_event<M>(manager, next)?
+                            if r2.exit {
+                                running = false
+                                draining = false
+                            }
+                            if r2.redraw {
+                                redraw = true
+                            }
+                            for m in r2.messages {
+                                collected.push(m)
+                            }
+                        }
+                        none => {
+                            draining = false
+                        }
+                    }
+                }
+            }
+            none => {}
+        }
+        if running {
+            let a11y_r = poll_multi_a11y<M>(manager)?
+            if a11y_r.redraw {
+                redraw = true
+            }
+            for m in a11y_r.messages {
+                collected.push(m)
+            }
+            if poll_modal_attention<M>(manager) {
+                redraw = true
+            }
+            let mut primary_rt = manager.primary
+            let queued_frames = frame_messages<M>(primary_rt)
+            manager.primary = primary_rt
+            for m in queued_frames {
+                collected.push(m)
+            }
+            let now_pending = multi_next_frame_timeout<M>(manager) != none
+            if now_pending and not was_pending {
+                last_tick = time.now()
+            } else if now_pending {
+                let elapsed_ms = last_tick.elapsed().as_millis()
+                if elapsed_ms >= 8 {
+                    let clamped_ms = if elapsed_ms > 50 {
+                        50
+                    } else {
+                        elapsed_ms
+                    }
+                    last_tick = time.now()
+                    let anim_r = advance_multi<M>(manager, time.ms(clamped_ms))?
+                    if anim_r.redraw {
+                        redraw = true
+                    }
+                    for m in anim_r.messages {
+                        collected.push(m)
+                    }
+                }
+            } else {
+                last_tick = time.now()
+            }
+            let mut rounds: i64 = 0
+            while collected.len > 0 and rounds < 32 {
+                rounds += 1
+                let batch = collected
+                collected = []
+                let mut cmds: [cmd.Cmd<M>] = []
+                for msg in batch {
+                    let (next_state, c) = update_fn(state, msg)
+                    state = next_state
+                    cmds.push(c)
+                }
+                update_multi_view<M>(manager, view_fn(state), cmd.batch<M>(cmds))?
+                redraw = true
+            }
+            was_pending = multi_next_frame_timeout<M>(manager) != none or manager.primary.pending.len > 0
+            if redraw {
+                present_multi<M>(manager)?
+            }
+        }
+    }
+    close_multi<M>(manager)
+    window.close(primary_id)?
+    return Ok(())
+}
 
 /// Returns the library version as a semantic-version string.
-pub extern fn version() -> str
+pub fn version() -> str {
+    return "0.0.1"
+}
 
 /// Canvas-local pointer event delivered when interacting with a canvas_view.
 pub struct CanvasPointer {
@@ -70,11 +191,18 @@ pub struct Runtime<M> {
     col_drag: ColumnDrag? = none
     scrollbar_drag: ScrollbarDrag? = none
     canvas_capture: CanvasCapture? = none
+    slider_capture: i64? = none
     anim_entries: [AnimEntry] = []
     toast_timers: [ToastElapsed] = []
     scale: f32 = 1.0
     close_requests: [window.WindowId] = []
     pending_dialogs: [PendingDialog] = []
+    delayed_timers: [DelayedTimer<M>] = []
+}
+
+struct DelayedTimer<M> {
+    remaining_ns: i64
+    message: M
 }
 
 enum PendingDialog {
@@ -298,6 +426,14 @@ pub fn update_view<M>(runtime: mut Runtime<M>, view: ui.Node<M>, command: cmd.Cm
             cmd.Effect.NextFrame(message) => {
                 runtime.pending.push(message)
             }
+            cmd.Effect.After(delay, message) => {
+                let ns = delay.as_nanos()
+                if ns <= 0 {
+                    runtime.pending.push(message)
+                } else {
+                    runtime.delayed_timers.push(DelayedTimer<M> { remaining_ns: ns, message: message })
+                }
+            }
             cmd.Effect.Focus(key) => {
                 focus = Some(key)
             }
@@ -419,6 +555,19 @@ pub fn advance_view<M>(runtime: mut Runtime<M>, dt: time.Duration) -> Result<Rea
         next_timers.push(t)
     }
     runtime.toast_timers = next_timers
+    if runtime.delayed_timers.len > 0 {
+        let mut remaining_timers: [DelayedTimer<M>] = []
+        for dt_item in runtime.delayed_timers {
+            let left = dt_item.remaining_ns - dt_ns
+            if left <= 0 {
+                messages.push(dt_item.message)
+                changed = true
+            } else {
+                remaining_timers.push(DelayedTimer<M> { remaining_ns: left, message: dt_item.message })
+            }
+        }
+        runtime.delayed_timers = remaining_timers
+    }
     if changed {
         rebuild<M>(runtime)?
     }
@@ -445,6 +594,9 @@ pub fn has_pending_frames<M>(runtime: Runtime<M>) -> bool {
             return true
         }
     }
+    if runtime.delayed_timers.len > 0 {
+        return true
+    }
     return false
 }
 
@@ -462,6 +614,7 @@ fn clear_captures<M>(runtime: mut Runtime<M>) {
     runtime.col_drag = none
     runtime.scrollbar_drag = none
     runtime.canvas_capture = none
+    runtime.slider_capture = none
 }
 
 /// Returns the current scroll offset for a keyed scrollable widget, virtual list, or virtual table.
@@ -808,6 +961,22 @@ fn canvas_event<M>(runtime: mut Runtime<M>, pointer: event.PointerEvent) -> Reac
     }
 }
 
+fn dispatch_focus_key<M>(frame: ui.Frame<M>, focus: str?, key: event.Key) -> [M] {
+    let text_msgs = ui.text_input_key<M>(frame, focus, key)
+    if text_msgs.len > 0 {
+        return text_msgs
+    }
+    let slider_msgs = ui.slider_key<M>(frame, focus, key)
+    if slider_msgs.len > 0 {
+        return slider_msgs
+    }
+    let num_msgs = ui.number_input_key<M>(frame, focus, key)
+    if num_msgs.len > 0 {
+        return num_msgs
+    }
+    return ui.edit_key<M>(frame, focus, key)
+}
+
 /// Interprets platform events for one window and its current declarative view.
 pub fn handle_view_event<M>(runtime: mut Runtime<M>, id: window.WindowId, current: event.Event) -> Result<Reaction<M>, error.GuiError> {
     match current {
@@ -1045,6 +1214,118 @@ pub fn handle_view_event<M>(runtime: mut Runtime<M>, id: window.WindowId, curren
         _ => {}
     }
     return Ok(Reaction<M> {})
+}
+
+/// Interprets platform events including callback-widget interactions (used by gui.run and gui.testing).
+pub fn handle_app_view_event<M>(runtime: mut Runtime<M>, id: window.WindowId, current: event.Event) -> Result<Reaction<M>, error.GuiError> {
+    match current {
+        event.Event.TextInput(ti) if ti.window.value == id.value => {
+            let msgs = ui.text_input_commit<M>(runtime.frame, runtime.focus, ti.text)
+            if msgs.len > 0 {
+                return Ok(Reaction<M> { messages: msgs, redraw: true })
+            }
+        }
+        event.Event.Ime(event.ImeEvent.Commit(ti)) if ti.window.value == id.value => {
+            let msgs = ui.text_input_commit<M>(runtime.frame, runtime.focus, ti.text)
+            if msgs.len > 0 {
+                return Ok(Reaction<M> { messages: msgs, redraw: true })
+            }
+        }
+        event.Event.Pointer(pointer) if pointer.window.value == id.value => {
+            match (pointer.action, pointer.button) {
+                (event.PointerAction.Down, Some(event.PointerButton.Primary)) => {
+                    if not ui.has_blocking_overlay<M>(runtime.frame) {
+                        match ui.slider_click<M>(runtime.frame, pointer.position) {
+                            Some(input) => {
+                                runtime.slider_capture = Some(pointer.id)
+                                return activate_view<M>(runtime, input)
+                            }
+                            none => {}
+                        }
+                    }
+                }
+                (event.PointerAction.Move, _) => {
+                    match runtime.slider_capture {
+                        Some(pid) if pid == pointer.id => {
+                            match ui.slider_click<M>(runtime.frame, pointer.position) {
+                                Some(input) => return activate_view<M>(runtime, input)
+                                none => {}
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                (event.PointerAction.Up, Some(event.PointerButton.Primary)) => {
+                    match runtime.slider_capture {
+                        Some(pid) if pid == pointer.id => {
+                            runtime.slider_capture = none
+                            return Ok(Reaction<M> {})
+                        }
+                        _ => {}
+                    }
+                    if not ui.has_blocking_overlay<M>(runtime.frame) {
+                        match ui.number_input_click<M>(runtime.frame, pointer.position) {
+                            Some(input) => return activate_view<M>(runtime, input)
+                            none => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        event.Event.Key(key) if key.window.value == id.value => {
+            match key.action {
+                event.KeyAction.Up => {}
+                _ => {
+                    let cb_msgs = dispatch_focus_key<M>(runtime.frame, runtime.focus, key.key)
+                    if cb_msgs.len > 0 {
+                        return Ok(Reaction<M> { messages: cb_msgs, redraw: true })
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    let mut reaction = handle_view_event<M>(runtime, id, current)?
+    match reaction.dropped {
+        Some(drop_info) => {
+            match ui.drop_message_at<M>(runtime.frame, drop_info.position, drop_info.content) {
+                Some(m) => reaction.messages.push(m)
+                none => {}
+            }
+        }
+        none => {}
+    }
+    match reaction.split_resize {
+        Some(sr) => {
+            match ui.split_resize_message<M>(runtime.frame, sr.key, sr.ratio) {
+                Some(m) => reaction.messages.push(m)
+                none => {}
+            }
+        }
+        none => {}
+    }
+    match reaction.canvas_pointer {
+        Some(cp) => {
+            match ui.canvas_pointer_message<M>(runtime.frame, cp.key, cp.event) {
+                Some(m) => reaction.messages.push(m)
+                none => {}
+            }
+        }
+        none => {}
+    }
+    return Ok(reaction)
+}
+
+fn handle_app_multi_event<M>(manager: mut MultiWindow<M>, current: event.Event) -> Result<Reaction<M>, error.GuiError> {
+    let target_id = event_window_id(current)
+    if target_id == manager.primary_id.value and not has_modal_child<M>(manager) {
+        let mut primary_rt = manager.primary
+        let res = handle_app_view_event<M>(primary_rt, manager.primary_id, current)?
+        manager.primary = primary_rt
+        return Ok(res)
+    }
+    return handle_multi_event<M>(manager, current)
 }
 
 /// Returns the last observed DPI scale factor for a view runtime.

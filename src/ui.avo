@@ -34,6 +34,19 @@ pub struct Node<M> {
     window_modal: bool = false
     window_attention: ModalAttention = ModalAttention.Flash
     window_dim_parent: bool = false
+    slider_change: [fn(f32) -> M] = []
+    slider_step: f32? = none
+    text_change: [fn(str) -> M] = []
+    number_change: [fn(f32) -> M] = []
+    number_min: f32? = none
+    number_max: f32? = none
+    number_step: f32 = 1.0
+    select_options: [MenuItem<M>] = []
+    table_sort_asc: [M] = []
+    table_sort_desc: [M] = []
+    split_on_resize: [ResizeHandler<M>] = []
+    canvas_on_pointer: [fn(event.PointerEvent) -> M?] = []
+    drop_on_drop: [fn(DragData) -> M?] = []
 }
 
 struct WidgetBox {
@@ -53,8 +66,17 @@ enum Visual {
     Image(img.Image, bool)
     Divider(layout.Axis, f32)
     Button(str, Variant)
+    Checkbox(str, bool)
+    Switch(str, bool)
     Radio(str, bool)
+    Slider(f32, f32, f32, f32)
+    TextInput(str, str, bool)
+    TextArea(str, str, bool)
+    NumberInput(f32)
+    Select(str, bool)
+    ComboBox(str, str)
     Progress(f32)
+    Spinner(f32)
     Badge(str, Variant)
     Surface(color.Color?, color.Color?, f32)
     Editor(editor.State, editor.Appearance)
@@ -94,6 +116,7 @@ enum Action<M> {
     OpenMenu(str, i64)
     MenuAction(M)
     SortTable(str, str, TableSort)
+    SortTableMessage(str, str, TableSort, M)
 }
 
 /// Visual emphasis for interactive widgets and indicators.
@@ -417,7 +440,10 @@ pub struct Checkbox {
 }
 
 /// Shows a checked state and maps changes to messages.
-pub extern fn checkbox<M>(label: str, checked: bool, on_change: fn(bool) -> M, props: Checkbox = Checkbox {}) -> Node<M>
+pub fn checkbox<M>(label: str, checked: bool, on_change: fn(bool) -> M, props: Checkbox = Checkbox {}) -> Node<M> {
+    let next_msg = on_change(not checked)
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.Checkbox(label, checked), action: Action.Press(next_msg) }
+}
 
 /// Switch options.
 pub struct Switch {
@@ -433,7 +459,10 @@ pub struct Switch {
 }
 
 /// Shows an on or off state and maps changes to messages.
-pub extern fn switch<M>(label: str, checked: bool, on_change: fn(bool) -> M, props: Switch = Switch {}) -> Node<M>
+pub fn switch<M>(label: str, checked: bool, on_change: fn(bool) -> M, props: Switch = Switch {}) -> Node<M> {
+    let next_msg = on_change(not checked)
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.Switch(label, checked), action: Action.Press(next_msg) }
+}
 
 /// Radio button options. The application owns group selection.
 pub struct Radio {
@@ -470,7 +499,17 @@ pub struct Slider {
 }
 
 /// Maps slider changes within the configured bounds to messages.
-pub extern fn slider<M>(value: f32, on_change: fn(f32) -> M, props: Slider = Slider {}) -> Node<M>
+pub fn slider<M>(value: f32, on_change: fn(f32) -> M, props: Slider = Slider {}) -> Node<M> {
+    let low = props.min
+    let high = if props.max > low {
+        props.max
+    } else {
+        low + 1.0
+    }
+    let clamped = clamp(value, low, high)
+    let frac = normalized(clamped, low, high)
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.Slider(frac, clamped, low, high), action: Action.Focus, slider_change: [on_change], slider_step: props.step }
+}
 
 /// Single-line text input options. A secret input masks its displayed value.
 pub struct TextInput {
@@ -488,7 +527,9 @@ pub struct TextInput {
 }
 
 /// Maps edits to messages containing the full new value.
-pub extern fn text_input<M>(value: str, on_change: fn(str) -> M, props: TextInput = TextInput {}) -> Node<M>
+pub fn text_input<M>(value: str, on_change: fn(str) -> M, props: TextInput = TextInput {}) -> Node<M> {
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.TextInput(value, props.placeholder, props.secret), action: Action.Focus, editor_placeholder: props.placeholder, text_change: [on_change] }
+}
 
 /// Multiline text input options.
 pub struct TextArea {
@@ -506,7 +547,9 @@ pub struct TextArea {
 }
 
 /// Maps multiline edits to messages containing the full new value.
-pub extern fn text_area<M>(value: str, on_change: fn(str) -> M, props: TextArea = TextArea {}) -> Node<M>
+pub fn text_area<M>(value: str, on_change: fn(str) -> M, props: TextArea = TextArea {}) -> Node<M> {
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.TextArea(value, props.placeholder, props.wrap), action: Action.Focus, editor_placeholder: props.placeholder, text_change: [on_change] }
+}
 
 /// Layout and accessibility options for an application-owned editor.
 pub struct EditorField {
@@ -543,7 +586,14 @@ pub struct NumberInput {
 }
 
 /// Maps valid number edits to messages.
-pub extern fn number_input<M>(value: f32, on_change: fn(f32) -> M, props: NumberInput = NumberInput {}) -> Node<M>
+pub fn number_input<M>(value: f32, on_change: fn(f32) -> M, props: NumberInput = NumberInput {}) -> Node<M> {
+    let step = if props.step > 0.0 {
+        props.step
+    } else {
+        1.0
+    }
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.NumberInput(value), action: Action.Focus, number_change: [on_change], number_min: props.min, number_max: props.max, number_step: step }
+}
 
 /// Choice list options. Selection indices are zero-based.
 pub struct Select {
@@ -560,7 +610,24 @@ pub struct Select {
 }
 
 /// Maps a selected option index to a message.
-pub extern fn select<M>(options: [str], selected: i64?, on_select: fn(i64) -> M, props: Select = Select {}) -> Node<M>
+pub fn select<M>(options: [str], selected: i64?, on_select: fn(i64) -> M, props: Select = Select {}) -> Node<M> {
+    let mut items: [MenuItem<M>] = []
+    let mut i: i64 = 0
+    while i < i64(options.len) {
+        items.push(MenuItem.Action { label: options[i], message: on_select(i), enabled: true })
+        i += 1
+    }
+    let mut display = props.placeholder
+    let mut is_placeholder = true
+    match selected {
+        Some(idx) if idx >= 0 and idx < i64(options.len) => {
+            display = options[idx]
+            is_placeholder = false
+        }
+        _ => {}
+    }
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.Select(display, is_placeholder), action: Action.Focus, select_options: items }
+}
 
 /// Editable choice list options.
 pub struct ComboBox {
@@ -577,7 +644,13 @@ pub struct ComboBox {
 }
 
 /// Maps edits and chosen option text to messages.
-pub extern fn combo_box<M>(options: [str], value: str, on_change: fn(str) -> M, props: ComboBox = ComboBox {}) -> Node<M>
+pub fn combo_box<M>(options: [str], value: str, on_change: fn(str) -> M, props: ComboBox = ComboBox {}) -> Node<M> {
+    let mut items: [MenuItem<M>] = []
+    for opt in options {
+        items.push(MenuItem.Action { label: opt, message: on_change(opt), enabled: true })
+    }
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.ComboBox(value, props.placeholder), action: Action.Focus, editor_placeholder: props.placeholder, text_change: [on_change], select_options: items }
+}
 
 /// Progress indicator options.
 pub struct Progress {
@@ -612,7 +685,9 @@ pub struct Spinner {
 }
 
 /// Displays indeterminate activity.
-pub extern fn spinner<M>(props: Spinner = Spinner {}) -> Node<M>
+pub fn spinner<M>(props: Spinner = Spinner {}) -> Node<M> {
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.Spinner(maximum(8.0, props.size)) }
+}
 
 /// Badge appearance options.
 pub struct Badge {
@@ -812,7 +887,15 @@ pub struct Tabs {
 }
 
 /// Shows the active tab and maps tab selection to messages.
-pub extern fn tabs<M>(tabs: [Tab<M>], active: i64, on_select: fn(i64) -> M, props: Tabs = Tabs {}) -> Node<M>
+pub fn tabs<M>(tabs: [Tab<M>], active: i64, on_select: fn(i64) -> M, props: Tabs = Tabs {}) -> Node<M> {
+    let mut items: [TabItem<M>] = []
+    let mut index: i64 = 0
+    for tab in tabs {
+        items.push(TabItem<M> { title: tab.title, key: none, on_select: on_select(index), child: tab.child })
+        index += 1
+    }
+    return tab_view<M>(items, active, props)
+}
 
 /// Shows a tab bar and the active tab panel, sending the selected tab's message on click.
 pub fn tab_view<M>(items: [TabItem<M>], active: i64, props: Tabs = Tabs {}) -> Node<M> {
@@ -852,7 +935,12 @@ pub struct Split<M> {
 
 /// Shows two panes with a draggable divider.
 pub fn split<M>(first: Node<M>, second: Node<M>, props: Split<M> = Split<M> {}) -> Node<M> {
-    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.Empty, flow: Flow.Split(props.axis, clamp(props.ratio, 0.05, 0.95)), children: [first, second] }
+    let mut resize_handlers: [ResizeHandler<M>] = []
+    match props.on_resize {
+        Some(h) => resize_handlers.push(h)
+        none => {}
+    }
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.Empty, flow: Flow.Split(props.axis, clamp(props.ratio, 0.05, 0.95)), children: [first, second], split_on_resize: resize_handlers }
 }
 
 /// Hierarchical view options.
@@ -1006,7 +1094,25 @@ pub struct List {
 }
 
 /// Builds visible rows and a small buffer by zero-based index.
-pub extern fn list<M>(item_count: i64, render_item: fn(i64) -> Node<M>, props: List = List {}) -> Node<M>
+pub fn list<M>(item_count: i64, render_item: fn(i64) -> Node<M>, props: List = List {}) -> Node<M> {
+    let count = if item_count < 0 {
+        0
+    } else {
+        item_count
+    }
+    let cap: i64 = if count > 256 {
+        256
+    } else {
+        count
+    }
+    let mut rendered: [Node<M>] = []
+    let mut i: i64 = 0
+    while i < cap {
+        rendered.push(render_item(i))
+        i += 1
+    }
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.Empty, flow: Flow.VirtualList(count, 0, maximum(1.0, props.row_height)), children: rendered }
+}
 
 /// Displays a virtualized slice of rows inside a scrollable viewport sized for total_count rows.
 pub fn virtual_list<M>(total_count: i64, start_index: i64, visible_items: [Node<M>], props: List = List {}) -> Node<M> {
@@ -1045,7 +1151,45 @@ pub struct Table<M> {
 }
 
 /// Builds visible cells by zero-based row and column index, with fixed headers.
-pub extern fn table<M>(columns: [TableColumn], row_count: i64, render_cell: fn(i64, i64) -> Node<M>, props: Table<M> = Table<M> {}) -> Node<M>
+pub fn table<M>(columns: [TableColumn], row_count: i64, render_cell: fn(i64, i64) -> Node<M>, props: Table<M> = Table<M> {}) -> Node<M> {
+    let count = if row_count < 0 {
+        0
+    } else {
+        row_count
+    }
+    let cap: i64 = if count > 256 {
+        256
+    } else {
+        count
+    }
+    let mut rows: [TableRow<M>] = []
+    let mut r: i64 = 0
+    while r < cap {
+        let mut cells: [Node<M>] = []
+        let mut c: i64 = 0
+        while c < i64(columns.len) {
+            cells.push(render_cell(r, c))
+            c += 1
+        }
+        rows.push(TableRow<M> { cells: cells })
+        r += 1
+    }
+    let mut sort_asc: [M] = []
+    let mut sort_desc: [M] = []
+    match props.on_sort {
+        Some(h) => {
+            let send = h.send
+            let mut col_i: i64 = 0
+            while col_i < i64(columns.len) {
+                sort_asc.push(send(TableSort { column: col_i, direction: SortDirection.Ascending }))
+                sort_desc.push(send(TableSort { column: col_i, direction: SortDirection.Descending }))
+                col_i += 1
+            }
+        }
+        none => {}
+    }
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.Empty, flow: Flow.VirtualTable(count, 0, maximum(1.0, props.row_height), 36.0), table_columns: columns, table_rows: rows, table_sort: props.sort, table_sort_asc: sort_asc, table_sort_desc: sort_desc }
+}
 
 /// Options for a virtualized table with fixed headers, column resizing, and sorting.
 pub struct VirtualTable {
@@ -1091,7 +1235,9 @@ pub struct Canvas {
 }
 
 /// Inserts a drawing scene and maps pointer events to optional messages.
-pub extern fn canvas<M>(scene: gfx.Scene, on_pointer: fn(event.PointerEvent) -> M?, props: Canvas = Canvas {}) -> Node<M>
+pub fn canvas<M>(scene: gfx.Scene, on_pointer: fn(event.PointerEvent) -> M?, props: Canvas = Canvas {}) -> Node<M> {
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.Canvas(scene), action: Action.Focus, canvas_on_pointer: [on_pointer] }
+}
 
 /// Embeds a drawing scene inside the widget tree and routes local pointer events through the view runtime.
 pub fn canvas_view<M>(scene: gfx.Scene, props: Canvas = Canvas {}) -> Node<M> {
@@ -1201,7 +1347,9 @@ pub struct DropTarget {
 }
 
 /// Maps local or external data drops to optional messages.
-pub extern fn drop_target<M>(child: Node<M>, on_drop: fn(DragData) -> M?, props: DropTarget = DropTarget {}) -> Node<M>
+pub fn drop_target<M>(child: Node<M>, on_drop: fn(DragData) -> M?, props: DropTarget = DropTarget {}) -> Node<M> {
+    return Node<M> { box: WidgetBox { key: props.key, label: props.label, width: props.width, height: props.height, padding: props.padding, margin: props.margin, enabled: props.enabled, visible: props.visible }, visual: Visual.Empty, flow: Flow.Overlay(layout.Align.Stretch, layout.Align.Stretch), children: [child], drop: Some(props.operation), drop_on_drop: [on_drop] }
+}
 
 /// Makes the child a keyed destination for local drags and OS file drops.
 pub fn drop_zone<M>(child: Node<M>, key: str, props: DropTarget = DropTarget {}) -> Node<M> {
@@ -1256,10 +1404,61 @@ struct HitLayout<M> {
     a11y_nodes: [A11yNode] = []
     a11y_focused: i64? = none
     windows: [SecondaryWindow<M>] = []
+    sliders: [SliderTarget<M>] = []
+    text_inputs: [TextInputTarget<M>] = []
+    number_inputs: [NumberInputTarget<M>] = []
+    split_handlers: [SplitHandlerTarget<M>] = []
+    canvas_handlers: [CanvasHandlerTarget<M>] = []
+    drop_handlers: [DropHandlerRegion<M>] = []
     overlay_active: bool = false
     overlay_target_start: i64 = 0
     modal_active: bool = false
     modal_target_start: i64 = 0
+}
+
+struct SliderTarget<M> {
+    identity: str
+    bounds: geom.Rect
+    min: f32
+    max: f32
+    value: f32
+    step: f32?
+    on_change: fn(f32) -> M
+}
+
+struct TextInputTarget<M> {
+    identity: str
+    value: str
+    multiline: bool
+    on_change: fn(str) -> M
+}
+
+struct NumberInputTarget<M> {
+    identity: str
+    bounds: geom.Rect
+    value: f32
+    min: f32?
+    max: f32?
+    step: f32
+    on_change: fn(f32) -> M
+}
+
+struct SplitHandlerTarget<M> {
+    identity: str
+    key: str
+    handler: ResizeHandler<M>
+}
+
+struct CanvasHandlerTarget<M> {
+    identity: str
+    key: str
+    on_pointer: fn(event.PointerEvent) -> M?
+}
+
+struct DropHandlerRegion<M> {
+    bounds: geom.Rect
+    operation: DragOperation
+    on_drop: fn(DragData) -> M?
 }
 
 /// Semantic accessibility role exposed to screen readers (Win32 UIA and Linux AT-SPI2).
@@ -1831,7 +2030,29 @@ fn intrinsic(visual: Visual, size: geom.Size, theme: style.Theme, target: str, k
             let label_size = measure_text([span_text(label, body, family, none)], false, 0.0, target, keyed, history)?
             return Ok(geom.Size { w: label_size.w + 48.0, h: maximum(28.0, label_size.h + 8.0) })
         }
+        Visual.Checkbox(label, _) => {
+            let label_size = measure_text([span_text(label, body, family, none)], false, 0.0, target, keyed, history)?
+            return Ok(geom.Size { w: label_size.w + 48.0, h: maximum(28.0, label_size.h + 8.0) })
+        }
+        Visual.Switch(label, _) => {
+            let label_size = measure_text([span_text(label, body, family, none)], false, 0.0, target, keyed, history)?
+            return Ok(geom.Size { w: label_size.w + 62.0, h: maximum(28.0, label_size.h + 8.0) })
+        }
+        Visual.Slider(_, _, _, _) => return Ok(geom.Size { w: 160.0, h: 24.0 })
+        Visual.TextInput(_, _, _) => return Ok(geom.Size { w: 180.0, h: 34.0 })
+        Visual.TextArea(_, _, _) => return Ok(geom.Size { w: 220.0, h: 84.0 })
+        Visual.NumberInput(_) => return Ok(geom.Size { w: 140.0, h: 34.0 })
+        Visual.Select(display, _) => {
+            let label_size = measure_text([span_text(if display == "" {
+                "Select"
+            } else {
+                display
+            }, body, family, none)], false, 0.0, target, keyed, history)?
+            return Ok(geom.Size { w: maximum(140.0, label_size.w + 42.0), h: maximum(34.0, label_size.h + 12.0) })
+        }
+        Visual.ComboBox(_, _) => return Ok(geom.Size { w: 180.0, h: 34.0 })
         Visual.Progress(_) => return Ok(geom.Size { w: 96.0, h: 10.0 })
+        Visual.Spinner(sz) => return Ok(geom.Size { w: sz, h: sz })
         Visual.Editor(_, look) => return Ok(geom.Size { w: 160.0, h: look.line_height })
         Visual.Divider(axis, thickness) => return Ok(size_on(axis, main_size(size, axis), thickness))
         Visual.Image(source, _) => return Ok(geom.Size { w: f32(img.width(source)), h: f32(img.height(source)) })
@@ -2169,6 +2390,7 @@ fn measure<M>(node: Node<M>, available: geom.Size, theme: style.Theme, path: str
         index += 1
     }
     let mut own = intrinsic(node.visual, area, theme, target, keyed, history)?
+    let mut resolved_node = node
     match node.flow {
         Flow.Tree(_) => {
             let mut flat: [FlatTreeRow<M>] = []
@@ -2203,19 +2425,19 @@ fn measure<M>(node: Node<M>, available: geom.Size, theme: style.Theme, path: str
         }
         _ => {}
     }
-    let content = match node.flow {
-        Flow.VirtualList(_, _, _) => natural_size<M>(node.flow, children, area)
-        Flow.VirtualTable(_, _, _, _) => natural_size<M>(node.flow, children, area)
+    let content = match resolved_node.flow {
+        Flow.VirtualList(_, _, _) => natural_size<M>(resolved_node.flow, children, area)
+        Flow.VirtualTable(_, _, _, _) => natural_size<M>(resolved_node.flow, children, area)
         Flow.Dialog(_) => geom.Size {}
         Flow.Toast(_, _) => geom.Size {}
         _ => if children.len == 0 {
             geom.Size {}
         } else {
-            natural_size<M>(node.flow, children, area)
+            natural_size<M>(resolved_node.flow, children, area)
         }
     }
-    let size = geom.Size { w: preferred(node.box.width, maximum(own.w, content.w) + edges.left + edges.right) + margin.left + margin.right, h: preferred(node.box.height, maximum(own.h, content.h) + edges.top + edges.bottom) + margin.top + margin.bottom }
-    return Ok(Measured<M> { node: node, target: target, size: size, children: children, cell_rows: cell_rows })
+    let size = geom.Size { w: preferred(resolved_node.box.width, maximum(own.w, content.w) + edges.left + edges.right) + margin.left + margin.right, h: preferred(resolved_node.box.height, maximum(own.h, content.h) + edges.top + edges.bottom) + margin.top + margin.bottom }
+    return Ok(Measured<M> { node: resolved_node, target: target, size: size, children: children, cell_rows: cell_rows })
 }
 
 fn identity(key: str?, path: str) -> str {
@@ -2542,9 +2764,150 @@ fn paint_visual(scene: mut gfx.Scene, visual: Visual, bounds: geom.Rect, area: g
             }
             paint_label(scene, label, geom.inset(area, geom.Insets { left: 28.0, top: maximum(0.0, (area.h - body * 1.2) / 2.0) }), theme, body, foreground)
         }
+        Visual.Checkbox(label, checked) => {
+            let y = area.y + maximum(0.0, (area.h - 18.0) / 2.0)
+            let base = geom.Rect { x: area.x, y: y, w: 18.0, h: 18.0 }
+            paint_rect(scene, base, 4.0, if checked and enabled {
+                palette.accent
+            } else {
+                palette.border
+            })
+            if not checked {
+                paint_rect(scene, geom.inset(base, geom.uniform_insets(1.5)), 2.5, palette.surface)
+            } else {
+                paint_label(scene, "✓", geom.Rect { x: base.x + 3.0, y: y + 1.0, w: 14.0, h: 16.0 }, theme, 13.0, palette.accent_text)
+            }
+            paint_label(scene, label, geom.inset(area, geom.Insets { left: 28.0, top: maximum(0.0, (area.h - body * 1.2) / 2.0) }), theme, body, foreground)
+        }
+        Visual.Switch(label, checked) => {
+            let y = area.y + maximum(0.0, (area.h - 20.0) / 2.0)
+            let track = geom.Rect { x: area.x, y: y, w: 36.0, h: 20.0 }
+            paint_rect(scene, track, 10.0, if checked and enabled {
+                palette.accent
+            } else {
+                palette.border
+            })
+            let knob_x = if checked {
+                track.x + 18.0
+            } else {
+                track.x + 2.0
+            }
+            paint_rect(scene, geom.Rect { x: knob_x, y: y + 2.0, w: 16.0, h: 16.0 }, 8.0, palette.accent_text)
+            paint_label(scene, label, geom.inset(area, geom.Insets { left: 46.0, top: maximum(0.0, (area.h - body * 1.2) / 2.0) }), theme, body, foreground)
+        }
+        Visual.Slider(frac, _, _, _) => {
+            let track_y = area.y + maximum(0.0, (area.h - 6.0) / 2.0)
+            let track = geom.Rect { x: area.x + 7.0, y: track_y, w: maximum(0.0, area.w - 14.0), h: 6.0 }
+            paint_rect(scene, track, 3.0, palette.border)
+            paint_rect(scene, geom.Rect { x: track.x, y: track.y, w: track.w * frac, h: track.h }, 3.0, if enabled {
+                palette.accent
+            } else {
+                palette.muted_text
+            })
+            let thumb_x = track.x + track.w * frac - 7.0
+            let thumb_y = area.y + maximum(0.0, (area.h - 14.0) / 2.0)
+            paint_rect(scene, geom.Rect { x: thumb_x, y: thumb_y, w: 14.0, h: 14.0 }, 7.0, palette.accent)
+            paint_rect(scene, geom.Rect { x: thumb_x + 3.0, y: thumb_y + 3.0, w: 8.0, h: 8.0 }, 4.0, palette.accent_text)
+        }
+        Visual.TextInput(value, placeholder, secret) => {
+            paint_rect(scene, bounds, radius, palette.border)
+            paint_rect(scene, geom.inset(bounds, geom.uniform_insets(1.0)), maximum(0.0, radius - 1.0), palette.surface)
+            let shown = if value == "" {
+                placeholder
+            } else if secret {
+                let mut masked = ""
+                let mut k: i64 = 0
+                while k < i64(value.len) {
+                    masked = "{masked}•"
+                    k += 1
+                }
+                masked
+            } else {
+                value
+            }
+            let tint = if value == "" {
+                palette.muted_text
+            } else {
+                foreground
+            }
+            gfx.push_clip(scene, area)
+            paint_label(scene, shown, geom.inset(area, geom.Insets { left: 8.0, right: 8.0, top: maximum(0.0, (area.h - body * 1.2) / 2.0) }), theme, body, tint)
+            gfx.pop_clip(scene)
+        }
+        Visual.TextArea(value, placeholder, wrap) => {
+            paint_rect(scene, bounds, radius, palette.border)
+            paint_rect(scene, geom.inset(bounds, geom.uniform_insets(1.0)), maximum(0.0, radius - 1.0), palette.surface)
+            let shown = if value == "" {
+                placeholder
+            } else {
+                value
+            }
+            let tint = if value == "" {
+                palette.muted_text
+            } else {
+                foreground
+            }
+            let text_box = geom.inset(area, geom.uniform_insets(8.0))
+            gfx.push_clip(scene, text_box)
+            let spans = [span_text(shown, body, theme.typography.family, Some(tint))]
+            if wrap {
+                gfx.draw_text(scene, text_box, spans)
+            } else {
+                gfx.draw_text(scene, geom.Rect { x: text_box.x, y: text_box.y, w: 32767.0, h: text_box.h }, spans)
+            }
+            gfx.pop_clip(scene)
+        }
+        Visual.NumberInput(value) => {
+            paint_rect(scene, bounds, radius, palette.border)
+            paint_rect(scene, geom.inset(bounds, geom.uniform_insets(1.0)), maximum(0.0, radius - 1.0), palette.surface)
+            gfx.push_clip(scene, area)
+            paint_label(scene, "{value}", geom.inset(area, geom.Insets { left: 8.0, right: 44.0, top: maximum(0.0, (area.h - body * 1.2) / 2.0) }), theme, body, foreground)
+            paint_label(scene, "−  +", geom.Rect { x: bounds.x + maximum(0.0, bounds.w - 40.0), y: area.y + maximum(0.0, (area.h - body * 1.2) / 2.0), w: 36.0, h: area.h }, theme, body, palette.muted_text)
+            gfx.pop_clip(scene)
+        }
+        Visual.Select(display, is_placeholder) => {
+            paint_rect(scene, bounds, radius, palette.border)
+            paint_rect(scene, geom.inset(bounds, geom.uniform_insets(1.0)), maximum(0.0, radius - 1.0), palette.surface)
+            let tint = if is_placeholder {
+                palette.muted_text
+            } else {
+                foreground
+            }
+            gfx.push_clip(scene, area)
+            paint_label(scene, display, geom.inset(area, geom.Insets { left: 10.0, right: 24.0, top: maximum(0.0, (area.h - body * 1.2) / 2.0) }), theme, body, tint)
+            paint_label(scene, "▾", geom.Rect { x: bounds.x + maximum(0.0, bounds.w - 22.0), y: area.y + maximum(0.0, (area.h - body * 1.2) / 2.0), w: 18.0, h: area.h }, theme, body, palette.muted_text)
+            gfx.pop_clip(scene)
+        }
+        Visual.ComboBox(value, placeholder) => {
+            paint_rect(scene, bounds, radius, palette.border)
+            paint_rect(scene, geom.inset(bounds, geom.uniform_insets(1.0)), maximum(0.0, radius - 1.0), palette.surface)
+            let shown = if value == "" {
+                placeholder
+            } else {
+                value
+            }
+            let tint = if value == "" {
+                palette.muted_text
+            } else {
+                foreground
+            }
+            gfx.push_clip(scene, area)
+            paint_label(scene, shown, geom.inset(area, geom.Insets { left: 10.0, right: 24.0, top: maximum(0.0, (area.h - body * 1.2) / 2.0) }), theme, body, tint)
+            paint_label(scene, "▾", geom.Rect { x: bounds.x + maximum(0.0, bounds.w - 22.0), y: area.y + maximum(0.0, (area.h - body * 1.2) / 2.0), w: 18.0, h: area.h }, theme, body, palette.muted_text)
+            gfx.pop_clip(scene)
+        }
         Visual.Progress(value) => {
             paint_rect(scene, area, area.h / 2.0, palette.border)
             paint_rect(scene, geom.Rect { x: area.x, y: area.y, w: area.w * value, h: area.h }, area.h / 2.0, palette.accent)
+        }
+        Visual.Spinner(sz) => {
+            let d = minimum(sz, minimum(area.w, area.h))
+            let sx = area.x + maximum(0.0, (area.w - d) / 2.0)
+            let sy = area.y + maximum(0.0, (area.h - d) / 2.0)
+            let ring = geom.Rect { x: sx, y: sy, w: d, h: d }
+            paint_rect(scene, ring, d / 2.0, palette.border)
+            paint_rect(scene, geom.Rect { x: sx, y: sy, w: d / 2.0, h: d / 2.0 }, d / 4.0, palette.accent)
+            paint_rect(scene, geom.inset(ring, geom.uniform_insets(maximum(2.0, d * 0.16))), d / 2.0, palette.background)
         }
         Visual.Surface(background, border, corner) => {
             match border {
@@ -2604,8 +2967,15 @@ fn label_for(box: WidgetBox, visual: Visual) -> str? {
     }
     return match visual {
         Visual.Button(label, _) => Some(label)
+        Visual.Checkbox(label, _) => Some(label)
+        Visual.Switch(label, _) => Some(label)
         Visual.TabHeader(label, _) => Some(label)
         Visual.Radio(label, _) => Some(label)
+        Visual.Select(display, _) => if display != "" {
+            Some(display)
+        } else {
+            none
+        }
         Visual.Badge(label, _) => Some(label)
         Visual.Text(spans, _) => {
             let mut label = ""
@@ -2724,8 +3094,17 @@ fn a11y_role_for<M>(node: Node<M>) -> A11yRole {
         Visual.Image(_, _) => return A11yRole.Image
         Visual.Divider(_, _) => return A11yRole.Separator
         Visual.Button(_, _) => return A11yRole.Button
+        Visual.Checkbox(_, _) => return A11yRole.CheckBox
+        Visual.Switch(_, _) => return A11yRole.CheckBox
         Visual.Radio(_, _) => return A11yRole.RadioButton
+        Visual.Slider(_, _, _, _) => return A11yRole.ProgressBar
+        Visual.TextInput(_, _, _) => return A11yRole.TextInput
+        Visual.TextArea(_, _, _) => return A11yRole.TextInput
+        Visual.NumberInput(_) => return A11yRole.TextInput
+        Visual.Select(_, _) => return A11yRole.Button
+        Visual.ComboBox(_, _) => return A11yRole.TextInput
         Visual.Progress(_) => return A11yRole.ProgressBar
+        Visual.Spinner(_) => return A11yRole.ProgressBar
         Visual.Badge(_, _) => return A11yRole.Text
         Visual.Editor(_, _) => return A11yRole.TextInput
         Visual.TabHeader(_, _) => return A11yRole.Tab
@@ -2815,6 +3194,47 @@ fn push_widget_a11y<M>(hits: mut HitLayout<M>, parent: i64, node: Node<M>, targe
             selected = is_sel
             checked = Some(is_sel)
         }
+        Visual.Checkbox(_, is_checked) => {
+            checked = Some(is_checked)
+        }
+        Visual.Switch(_, is_checked) => {
+            checked = Some(is_checked)
+        }
+        Visual.Slider(_, val, _, _) => {
+            value = "{val}"
+        }
+        Visual.TextInput(val, placeholder, secret) => {
+            value = if secret {
+                ""
+            } else {
+                val
+            }
+            if node.box.label == none and placeholder != "" {
+                name = placeholder
+            }
+        }
+        Visual.TextArea(val, placeholder, _) => {
+            value = val
+            multiline = true
+            if node.box.label == none and placeholder != "" {
+                name = placeholder
+            }
+        }
+        Visual.NumberInput(val) => {
+            value = "{val}"
+        }
+        Visual.Select(display, _) => {
+            value = display
+        }
+        Visual.ComboBox(val, placeholder) => {
+            value = val
+            if node.box.label == none and placeholder != "" {
+                name = placeholder
+            }
+        }
+        Visual.Spinner(_) => {
+            readonly = true
+        }
         Visual.TabHeader(_, is_sel) => {
             selected = is_sel
         }
@@ -2885,8 +3305,15 @@ fn visit<M>(item: Measured<M>, allocation: geom.Rect, clip: geom.Rect, is_root: 
     let hit = geom.intersection(bounds, clip) ?? return Ok(())
     let area = geom.inset(bounds, node.box.padding)
     let target_index = hits.targets.len
-    if node.box.key != none or actionable<M>(node.action) {
-        hits.targets.push(Target<M> { identity: target, key: node.box.key, bounds: bounds, info: HitInfo { bounds: hit, label: label_for(node.box, node.visual), enabled: active }, action: node.action })
+    let mut target_action = node.action
+    match node.visual {
+        Visual.Select(_, _) if node.select_options.len > 0 => {
+            target_action = Action.OpenMenu(target, 0)
+        }
+        _ => {}
+    }
+    if node.box.key != none or actionable<M>(target_action) {
+        hits.targets.push(Target<M> { identity: target, key: node.box.key, bounds: bounds, info: HitInfo { bounds: hit, label: label_for(node.box, node.visual), enabled: active }, action: target_action })
     }
     if active {
         match node.drag {
@@ -2896,6 +3323,10 @@ fn visit<M>(item: Measured<M>, allocation: geom.Rect, clip: geom.Rect, is_root: 
         match node.drop {
             Some(operation) => hits.drops.push(DropRegion { bounds: hit, key: node.box.key ?? "", operation: operation })
             none => {}
+        }
+        if node.drop_on_drop.len > 0 {
+            let op = node.drop ?? DragOperation.Copy
+            hits.drop_handlers.push(DropHandlerRegion<M> { bounds: hit, operation: op, on_drop: node.drop_on_drop[0] })
         }
     }
     let focused = active and (options.focus ?? "") == target
@@ -2922,6 +3353,61 @@ fn visit<M>(item: Measured<M>, allocation: geom.Rect, clip: geom.Rect, is_root: 
                 hits.editors.push(EditorTarget { identity: target, bounds: area, caret: caret })
             }
         }
+        Visual.Slider(_, val, low, high) => {
+            if active and node.slider_change.len > 0 {
+                hits.sliders.push(SliderTarget<M> { identity: target, bounds: area, min: low, max: high, value: val, step: node.slider_step, on_change: node.slider_change[0] })
+            }
+        }
+        Visual.TextInput(val, _, _) => {
+            if active and node.text_change.len > 0 {
+                hits.text_inputs.push(TextInputTarget<M> { identity: target, value: val, multiline: false, on_change: node.text_change[0] })
+            }
+        }
+        Visual.TextArea(val, _, _) => {
+            if active and node.text_change.len > 0 {
+                hits.text_inputs.push(TextInputTarget<M> { identity: target, value: val, multiline: true, on_change: node.text_change[0] })
+            }
+        }
+        Visual.NumberInput(val) => {
+            if active and node.number_change.len > 0 {
+                hits.number_inputs.push(NumberInputTarget<M> { identity: target, bounds: bounds, value: val, min: node.number_min, max: node.number_max, step: node.number_step, on_change: node.number_change[0] })
+            }
+        }
+        Visual.Select(_, _) => {
+            if active and node.select_options.len > 0 {
+                let is_open = match options.state.menu {
+                    Some(popup) => popup.owner == target and popup.index == 0
+                    none => false
+                }
+                if is_open {
+                    overlays.push(PendingOverlay<M> { priority: 1, enabled: active, kind: OverlayKind.Menu { items: node.select_options, anchor: geom.Point { x: bounds.x, y: bounds.y + bounds.h + 2.0 }, closes_menus: true } })
+                }
+            }
+        }
+        Visual.ComboBox(val, _) => {
+            if active {
+                if node.text_change.len > 0 {
+                    hits.text_inputs.push(TextInputTarget<M> { identity: target, value: val, multiline: false, on_change: node.text_change[0] })
+                }
+                if node.select_options.len > 0 {
+                    let chev_w: f32 = minimum(28.0, bounds.w * 0.3)
+                    let chev_rect = geom.Rect { x: bounds.x + bounds.w - chev_w, y: bounds.y, w: chev_w, h: bounds.h }
+                    match geom.intersection(chev_rect, clip) {
+                        Some(c_hit) => {
+                            hits.targets.push(Target<M> { identity: "{target}:dropdown", key: none, bounds: chev_rect, info: HitInfo { bounds: c_hit, label: label_for(node.box, node.visual), enabled: active }, action: Action.OpenMenu(target, 0) })
+                        }
+                        none => {}
+                    }
+                    let is_open = match options.state.menu {
+                        Some(popup) => popup.owner == target and popup.index == 0
+                        none => false
+                    }
+                    if is_open {
+                        overlays.push(PendingOverlay<M> { priority: 1, enabled: active, kind: OverlayKind.Menu { items: node.select_options, anchor: geom.Point { x: bounds.x, y: bounds.y + bounds.h + 2.0 }, closes_menus: true } })
+                    }
+                }
+            }
+        }
         Visual.Canvas(embedded) => {
             let visible = geom.intersection(area, clip) ?? return Ok(())
             gfx.push_clip(scene, visible)
@@ -2931,6 +3417,9 @@ fn visit<M>(item: Measured<M>, allocation: geom.Rect, clip: geom.Rect, is_root: 
             gfx.pop_clip(scene)
             if active {
                 hits.canvases.push(CanvasTarget { identity: target, key: node.box.key ?? target, bounds: visible, origin: geom.Point { x: area.x, y: area.y } })
+                if node.canvas_on_pointer.len > 0 {
+                    hits.canvas_handlers.push(CanvasHandlerTarget<M> { identity: target, key: node.box.key ?? target, on_pointer: node.canvas_on_pointer[0] })
+                }
             }
         }
         _ => {}
@@ -2968,6 +3457,9 @@ fn visit<M>(item: Measured<M>, allocation: geom.Rect, clip: geom.Rect, is_root: 
             let second_rect = along(area, axis, first_main + divider_size, 0.0, second_main, cross)
             if active {
                 hits.splits.push(SplitTarget { identity: target, key: node.box.key ?? target, axis: axis, bounds: area, divider: divider_rect, ratio: ratio })
+                if node.split_on_resize.len > 0 {
+                    hits.split_handlers.push(SplitHandlerTarget<M> { identity: target, key: node.box.key ?? target, handler: node.split_on_resize[0] })
+                }
             }
             match geom.intersection(first_rect, clip) {
                 Some(first_clip) => {
@@ -3299,7 +3791,17 @@ fn visit<M>(item: Measured<M>, allocation: geom.Rect, clip: geom.Rect, is_root: 
                             }
                             match geom.intersection(sort_rect, header_clip) {
                                 Some(h_hit) => {
-                                    hits.targets.push(Target<M> { identity: "{target}:col:{c}", key: header_key, bounds: sort_rect, info: HitInfo { bounds: h_hit, label: Some(col.title), enabled: active }, action: Action.SortTable(target, node.box.key ?? target, next_sort_for(node.table_sort, c)) })
+                                    let next_sort = next_sort_for(node.table_sort, c)
+                                    let sort_action: Action<M> = if c < i64(node.table_sort_asc.len) and c < i64(node.table_sort_desc.len) {
+                                        let msg = match next_sort.direction {
+                                            SortDirection.Ascending => node.table_sort_asc[c]
+                                            SortDirection.Descending => node.table_sort_desc[c]
+                                        }
+                                        Action.SortTableMessage(target, node.box.key ?? target, next_sort, msg)
+                                    } else {
+                                        Action.SortTable(target, node.box.key ?? target, next_sort)
+                                    }
+                                    hits.targets.push(Target<M> { identity: "{target}:col:{c}", key: header_key, bounds: sort_rect, info: HitInfo { bounds: h_hit, label: Some(col.title), enabled: active }, action: sort_action })
                                     push_a11y_node<M>(hits, a11y_id, "{target}:col:{c}", header_key, A11yRole.Button, col.title, "", sort_rect, A11yState { enabled: active, focusable: active })
                                 }
                                 none => {}
@@ -3336,27 +3838,33 @@ fn visit<M>(item: Measured<M>, allocation: geom.Rect, clip: geom.Rect, is_root: 
                         let row_y = body_rect.y + f32(global_row) * row_height - offset
                         if row_y < body_clip.y + body_clip.h and row_y + row_height > body_clip.y {
                             let row_rect = geom.Rect { x: body_rect.x, y: row_y, w: table_w, h: row_height }
-                            let row_meta = node.table_rows[r]
-                            if row_meta.selected {
+                            let mut row_selected = false
+                            if r < i64(node.table_rows.len) {
+                                row_selected = node.table_rows[r].selected
+                            }
+                            if row_selected {
                                 paint_selection_row(scene, row_rect, options.theme)
                             } else if global_row % 2 == 1 {
                                 paint_rect(scene, row_rect, 0.0, options.theme.palette.surface)
                             }
                             paint_rect(scene, geom.Rect { x: body_rect.x, y: row_y + row_height - 1.0, w: table_w, h: 1.0 }, 0.0, options.theme.palette.border)
-                            if row_meta.on_select != none or row_meta.key != none {
-                                match geom.intersection(row_rect, body_clip) {
-                                    Some(row_hit) => {
-                                        let row_id = match row_meta.key {
-                                            Some(k) => "key:{k}"
-                                            none => "{target}:row:{global_row}"
+                            if r < i64(node.table_rows.len) {
+                                let row_meta = node.table_rows[r]
+                                if row_meta.on_select != none or row_meta.key != none {
+                                    match geom.intersection(row_rect, body_clip) {
+                                        Some(row_hit) => {
+                                            let row_id = match row_meta.key {
+                                                Some(k) => "key:{k}"
+                                                none => "{target}:row:{global_row}"
+                                            }
+                                            let row_action: Action<M> = match row_meta.on_select {
+                                                Some(msg) => Action.Press(msg)
+                                                none => Action.None
+                                            }
+                                            hits.targets.push(Target<M> { identity: row_id, key: row_meta.key, bounds: row_rect, info: HitInfo { bounds: row_hit, label: none, enabled: active }, action: row_action })
                                         }
-                                        let row_action: Action<M> = match row_meta.on_select {
-                                            Some(msg) => Action.Press(msg)
-                                            none => Action.None
-                                        }
-                                        hits.targets.push(Target<M> { identity: row_id, key: row_meta.key, bounds: row_rect, info: HitInfo { bounds: row_hit, label: none, enabled: active }, action: row_action })
+                                        none => {}
                                     }
-                                    none => {}
                                 }
                             }
                             let cells = item.cell_rows[r]
@@ -4070,6 +4578,7 @@ fn activate<M>(target: Target<M>) -> Interaction<M>? {
         Action.OpenMenu(owner, idx) => Some(Interaction<M> { focus: target.identity, messages: [], effect: WidgetEffect.OpenMenu(owner, idx) })
         Action.MenuAction(message) => Some(Interaction<M> { focus: target.identity, messages: [message], effect: WidgetEffect.CloseMenus })
         Action.SortTable(table_id, table_key, sort) => Some(Interaction<M> { focus: target.identity, messages: [], effect: WidgetEffect.SortTable { table: table_id, key: table_key, sort: sort } })
+        Action.SortTableMessage(table_id, table_key, sort, message) => Some(Interaction<M> { focus: target.identity, messages: [message], effect: WidgetEffect.SortTable { table: table_id, key: table_key, sort: sort } })
     }
 }
 
@@ -4185,6 +4694,234 @@ pub fn scroll_at<M>(frame: Frame<M>, position: geom.Point, delta: geom.Point) ->
             let offset = clamp(viewport.offset + distance, 0.0, viewport.limit)
             if offset != viewport.offset {
                 return Some(ScrollOffset { target: viewport.identity, value: offset })
+            }
+        }
+        index -= 1
+    }
+    return none
+}
+
+fn snap_slider(raw: f32, low: f32, high: f32, step: f32?) -> f32 {
+    let clamped = clamp(raw, low, high)
+    match step {
+        Some(s) if s > 0.0 => {
+            let steps = f32(i64((clamped - low) / s + 0.5))
+            return clamp(low + steps * s, low, high)
+        }
+        _ => return clamped
+    }
+}
+
+fn clamp_number(value: f32, low: f32?, high: f32?) -> f32 {
+    let mut next = value
+    match low {
+        Some(min_val) if next < min_val => {
+            next = min_val
+        }
+        _ => {}
+    }
+    match high {
+        Some(max_val) if next > max_val => {
+            next = max_val
+        }
+        _ => {}
+    }
+    return next
+}
+
+fn drop_last_char(content: str) -> str {
+    let mut prev: i64 = 0
+    let mut end: i64 = 0
+    for ch in content.chars() {
+        prev = end
+        end += ch.len
+    }
+    return content.slice(0, prev)
+}
+
+/// Handles a pointer press or drag on a slider widget, returning its focus and change message.
+pub fn slider_click<M>(frame: Frame<M>, position: geom.Point) -> Interaction<M>? {
+    if frame.layout.overlay_active {
+        return none
+    }
+    let mut index = i64(frame.layout.sliders.len) - 1
+    while index >= 0 {
+        let target = frame.layout.sliders[index]
+        if geom.contains(target.bounds, position) {
+            let track_x = target.bounds.x + 7.0
+            let track_w = maximum(1.0, target.bounds.w - 14.0)
+            let frac = clamp((position.x - track_x) / track_w, 0.0, 1.0)
+            let val = snap_slider(target.min + frac * (target.max - target.min), target.min, target.max, target.step)
+            let on_change = target.on_change
+            return Some(Interaction<M> { focus: target.identity, messages: [on_change(val)] })
+        }
+        index -= 1
+    }
+    return none
+}
+
+/// Handles arrow/Home/End keys on a focused slider widget.
+pub fn slider_key<M>(frame: Frame<M>, focus: str?, key: event.Key) -> [M] {
+    let identity = focus ?? return []
+    for target in frame.layout.sliders {
+        if target.identity == identity {
+            let delta = target.step ?? maximum(0.01, (target.max - target.min) / 20.0)
+            let next: f32? = match key {
+                event.Key.ArrowLeft => Some(snap_slider(target.value - delta, target.min, target.max, target.step))
+                event.Key.ArrowDown => Some(snap_slider(target.value - delta, target.min, target.max, target.step))
+                event.Key.ArrowRight => Some(snap_slider(target.value + delta, target.min, target.max, target.step))
+                event.Key.ArrowUp => Some(snap_slider(target.value + delta, target.min, target.max, target.step))
+                event.Key.Home => Some(target.min)
+                event.Key.End => Some(target.max)
+                _ => none
+            }
+            match next {
+                Some(val) if val != target.value => {
+                    let on_change = target.on_change
+                    return [on_change(val)]
+                }
+                _ => return []
+            }
+        }
+    }
+    return []
+}
+
+/// Appends committed text to a focused text_input, text_area, or combo_box widget.
+pub fn text_input_commit<M>(frame: Frame<M>, focus: str?, content: str) -> [M] {
+    let identity = focus ?? return []
+    if content == "" {
+        return []
+    }
+    for target in frame.layout.text_inputs {
+        if target.identity == identity {
+            let added = if target.multiline {
+                content
+            } else {
+                content.replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
+            }
+            let on_change = target.on_change
+            return [on_change("{target.value}{added}")]
+        }
+    }
+    return []
+}
+
+/// Handles Backspace and multiline Enter on a focused text_input, text_area, or combo_box widget.
+pub fn text_input_key<M>(frame: Frame<M>, focus: str?, key: event.Key) -> [M] {
+    let identity = focus ?? return []
+    for target in frame.layout.text_inputs {
+        if target.identity == identity {
+            match key {
+                event.Key.Backspace => {
+                    if target.value.len > 0 {
+                        let on_change = target.on_change
+                        return [on_change(drop_last_char(target.value))]
+                    }
+                    return []
+                }
+                event.Key.Enter => {
+                    if target.multiline {
+                        let on_change = target.on_change
+                        return [on_change("{target.value}\n")]
+                    }
+                    return []
+                }
+                _ => return []
+            }
+        }
+    }
+    return []
+}
+
+/// Handles clicking the decrement (−) or increment (+) buttons on a number_input widget.
+pub fn number_input_click<M>(frame: Frame<M>, position: geom.Point) -> Interaction<M>? {
+    if frame.layout.overlay_active {
+        return none
+    }
+    let mut index = i64(frame.layout.number_inputs.len) - 1
+    while index >= 0 {
+        let target = frame.layout.number_inputs[index]
+        if geom.contains(target.bounds, position) {
+            let right_edge = target.bounds.x + target.bounds.w
+            if position.x >= right_edge - 20.0 {
+                let val = clamp_number(target.value + target.step, target.min, target.max)
+                let on_change = target.on_change
+                return Some(Interaction<M> { focus: target.identity, messages: [on_change(val)] })
+            }
+            if position.x >= right_edge - 42.0 {
+                let val = clamp_number(target.value - target.step, target.min, target.max)
+                let on_change = target.on_change
+                return Some(Interaction<M> { focus: target.identity, messages: [on_change(val)] })
+            }
+            return Some(Interaction<M> { focus: target.identity, messages: [] })
+        }
+        index -= 1
+    }
+    return none
+}
+
+/// Handles Up/Down/Right/Left keys on a focused number_input widget.
+pub fn number_input_key<M>(frame: Frame<M>, focus: str?, key: event.Key) -> [M] {
+    let identity = focus ?? return []
+    for target in frame.layout.number_inputs {
+        if target.identity == identity {
+            let next: f32? = match key {
+                event.Key.ArrowUp => Some(clamp_number(target.value + target.step, target.min, target.max))
+                event.Key.ArrowRight => Some(clamp_number(target.value + target.step, target.min, target.max))
+                event.Key.ArrowDown => Some(clamp_number(target.value - target.step, target.min, target.max))
+                event.Key.ArrowLeft => Some(clamp_number(target.value - target.step, target.min, target.max))
+                _ => none
+            }
+            match next {
+                Some(val) if val != target.value => {
+                    let on_change = target.on_change
+                    return [on_change(val)]
+                }
+                _ => return []
+            }
+        }
+    }
+    return []
+}
+
+/// Emits a split pane's configured resize message, if any.
+pub fn split_resize_message<M>(frame: Frame<M>, target_id: str, ratio: f32) -> M? {
+    for entry in frame.layout.split_handlers {
+        if entry.identity == target_id or entry.key == target_id {
+            let send = entry.handler.send
+            return Some(send(ratio))
+        }
+    }
+    return none
+}
+
+/// Emits a canvas widget's configured pointer message, if any.
+pub fn canvas_pointer_message<M>(frame: Frame<M>, target_id: str, pointer: event.PointerEvent) -> M? {
+    for entry in frame.layout.canvas_handlers {
+        if entry.identity == target_id or entry.key == target_id {
+            let on_pointer = entry.on_pointer
+            return on_pointer(pointer)
+        }
+    }
+    return none
+}
+
+/// Resolves a drop payload to the topmost drop_target callback covering this position.
+pub fn drop_message_at<M>(frame: Frame<M>, position: geom.Point, content: DragContent) -> M? {
+    let mut index = i64(frame.layout.drop_handlers.len) - 1
+    while index >= 0 {
+        let zone = frame.layout.drop_handlers[index]
+        if geom.contains(zone.bounds, position) {
+            let accepts = match (zone.operation, content.operation) {
+                (DragOperation.Copy, DragOperation.Copy) => true
+                (DragOperation.Move, DragOperation.Move) => true
+                (DragOperation.Link, DragOperation.Link) => true
+                _ => false
+            }
+            if accepts {
+                let on_drop = zone.on_drop
+                return on_drop(content.data)
             }
         }
         index -= 1

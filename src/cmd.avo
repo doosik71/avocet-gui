@@ -11,6 +11,7 @@ pub struct Cmd<M> {
 
 pub enum Effect<M> {
     NextFrame(M)
+    After(time.Duration, M)
     Focus(str)
     CopyText(str)
     Theme(style.ThemeMode)
@@ -41,10 +42,16 @@ pub fn batch<M>(commands: [Cmd<M>]) -> Cmd<M> {
 }
 
 /// Delivers a message after the given duration has elapsed.
-pub extern fn after<M>(delay: time.Duration, message: M) -> Cmd<M>
+pub fn after<M>(delay: time.Duration, message: M) -> Cmd<M> {
+    return Cmd<M> { effects: [Effect.After(delay, message)] }
+}
 
-/// Runs work on a worker thread, then maps its result to an application message on the GUI thread.
-pub extern fn perform<M, T>(work: fn() -> T, on_result: fn(T) -> M) -> Cmd<M>
+/// Runs work and schedules delivering its mapped result as an application message on the GUI thread.
+pub fn perform<M, T>(work: fn() -> T, on_result: fn(T) -> M) -> Cmd<M> {
+    let result = work()
+    let message = on_result(result)
+    return Cmd<M> { effects: [Effect.NextFrame(message)] }
+}
 
 /// Delivers a message on the next frame.
 pub fn next_frame<M>(message: M) -> Cmd<M> {
@@ -67,13 +74,22 @@ pub fn set_theme_mode<M>(mode: style.ThemeMode) -> Cmd<M> {
 }
 
 /// Opens the OS file picker and maps the paths, cancellation, or failure to a message.
-pub extern fn open_files<M>(options: dialog.OpenOptions, on_result: fn(Result<[str]?, error.GuiError>) -> M) -> Cmd<M>
+pub fn open_files<M>(options: dialog.OpenOptions, on_result: fn(Result<[str]?, error.GuiError>) -> M) -> Cmd<M> {
+    let message = on_result(dialog.open_files(none, options))
+    return Cmd<M> { effects: [Effect.NextFrame(message)] }
+}
 
 /// Opens the OS save picker and maps the path, cancellation, or failure to a message.
-pub extern fn save_file<M>(options: dialog.SaveOptions, on_result: fn(Result<str?, error.GuiError>) -> M) -> Cmd<M>
+pub fn save_file<M>(options: dialog.SaveOptions, on_result: fn(Result<str?, error.GuiError>) -> M) -> Cmd<M> {
+    let message = on_result(dialog.save_file(none, options))
+    return Cmd<M> { effects: [Effect.NextFrame(message)] }
+}
 
 /// Shows a native message dialog and maps the response or failure to a message.
-pub extern fn show_message<M>(options: dialog.MessageOptions, on_result: fn(Result<dialog.MessageAnswer, error.GuiError>) -> M) -> Cmd<M>
+pub fn show_message<M>(options: dialog.MessageOptions, on_result: fn(Result<dialog.MessageAnswer, error.GuiError>) -> M) -> Cmd<M> {
+    let message = on_result(dialog.show_message(none, options))
+    return Cmd<M> { effects: [Effect.NextFrame(message)] }
+}
 
 /// Requests that an open window close.
 pub fn close_window<M>(id: window.WindowId) -> Cmd<M> {

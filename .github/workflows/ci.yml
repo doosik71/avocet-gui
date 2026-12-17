@@ -71,7 +71,7 @@ jobs:
         shell: bash
         run: |
           avocet --version
-          avocet fmt --check src tests examples/design examples/window-events
+          avocet fmt --check src tests examples/design examples/window-events examples/m9
           avocet pkg lock --check
           avocet check
           avocet test
@@ -80,3 +80,12 @@ jobs:
           node tools/api-snapshot.mjs --check
           node tools/check-readme.mjs
           node tools/check-design.mjs
+      - name: Run M5-M9 headless smoke tests and performance regression benchmarks
+        shell: bash
+        run: |
+          avocet run examples/m5 -- --smoke
+          avocet run examples/m6 -- --smoke
+          avocet run examples/m7 -- --smoke
+          avocet run examples/m8 -- --smoke
+          avocet run examples/m9 -- --smoke
+          node tools/run-benchmarks.mjs --ci

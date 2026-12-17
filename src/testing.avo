@@ -11,6 +11,8 @@ use window
 /// A mounted application driven without creating an OS window.
 pub struct Harness<S, M> {
     app: gui.App<S, M>
+    state: S
+    runtime: gui.Runtime<M>
 }
 
 /// The visible information returned when a widget key matches.
@@ -21,29 +23,88 @@ pub struct NodeInfo {
     pub enabled: bool = true
 }
 
+fn dispatch_harness<S, M>(harness: mut Harness<S, M>, initial_messages: [M]) -> Result<(), error.GuiError> {
+    let mut queue = initial_messages
+    let mut rounds: i64 = 0
+    while queue.len > 0 and rounds < 32 {
+        rounds += 1
+        let batch = queue
+        queue = []
+        for msg in batch {
+            let update_fn = harness.app.update
+            let view_fn = harness.app.view
+            let (next_state, command) = update_fn(harness.state, msg)
+            harness.state = next_state
+            let mut rt = harness.runtime
+            gui.update_view<M>(rt, view_fn(harness.state), command)?
+            let next_frames = gui.frame_messages<M>(rt)
+            harness.runtime = rt
+            for m in next_frames {
+                queue.push(m)
+            }
+        }
+    }
+    return Ok(())
+}
+
 /// Mounts the application for CPU rendering. Missing size uses the initial window dimensions.
-pub extern fn mount<S, M>(app: gui.App<S, M>, size: geom.Size? = none) -> Result<Harness<S, M>, error.GuiError>
+pub fn mount<S, M>(app: gui.App<S, M>, size: geom.Size? = none) -> Result<Harness<S, M>, error.GuiError> {
+    let view_size = size ?? geom.Size { w: app.window.width, h: app.window.height }
+    let initial_state = app.state
+    let view_fn = app.view
+    let root = view_fn(initial_state)
+    let runtime = gui.mount_view<M>(root, view_size, app.theme_mode, app.theme)?
+    return Ok(Harness<S, M> { app: app, state: initial_state, runtime: runtime })
+}
 
 /// Returns the application state after processed input.
-pub extern fn state<S, M>(harness: Harness<S, M>) -> S
+pub fn state<S, M>(harness: Harness<S, M>) -> S {
+    return harness.state
+}
 
 /// Sends a primary click to a widget key. A missing or unusable key is an error.
-pub extern fn click<S, M>(harness: mut Harness<S, M>, key: str) -> Result<(), error.GuiError>
+pub fn click<S, M>(harness: mut Harness<S, M>, key: str) -> Result<(), error.GuiError> {
+    let mut rt = harness.runtime
+    let input = ui.click_key<M>(rt.frame, key) ?? return Err(error.GuiError { kind: error.ErrorKind.InvalidArgument, message: "click: no enabled widget for key '{key}'" })
+    let reaction = gui.activate_view<M>(rt, input)?
+    harness.runtime = rt
+    return dispatch_harness<S, M>(harness, reaction.messages)
+}
 
 /// Sends committed text to the focused widget.
-pub extern fn type_text<S, M>(harness: mut Harness<S, M>, content: str) -> Result<(), error.GuiError>
+pub fn type_text<S, M>(harness: mut Harness<S, M>, content: str) -> Result<(), error.GuiError> {
+    let mut rt = harness.runtime
+    let win = window.WindowId { value: 1 }
+    let ev = event.Event.TextInput(event.TextEvent { window: win, text: content })
+    let reaction = gui.handle_app_view_event<M>(rt, win, ev)?
+    harness.runtime = rt
+    return dispatch_harness<S, M>(harness, reaction.messages)
+}
 
 /// Sends a key press to the focused subtree.
-pub extern fn press_key<S, M>(harness: mut Harness<S, M>, key: event.Key, modifiers: event.Modifiers = event.Modifiers {}) -> Result<(), error.GuiError>
+pub fn press_key<S, M>(harness: mut Harness<S, M>, key: event.Key, modifiers: event.Modifiers = event.Modifiers {}) -> Result<(), error.GuiError> {
+    let mut rt = harness.runtime
+    let win = window.WindowId { value: 1 }
+    let ev = event.Event.Key(event.KeyEvent { window: win, action: event.KeyAction.Down, key: key, modifiers: modifiers })
+    let reaction = gui.handle_app_view_event<M>(rt, win, ev)?
+    harness.runtime = rt
+    return dispatch_harness<S, M>(harness, reaction.messages)
+}
 
 /// Looks up a visible widget by its key.
-pub extern fn find<S, M>(harness: Harness<S, M>, key: str) -> NodeInfo?
+pub fn find<S, M>(harness: Harness<S, M>, key: str) -> NodeInfo? {
+    return find_view<M>(harness.runtime, key)
+}
 
 /// Renders the current application to an owned image using the CPU renderer.
-pub extern fn render<S, M>(harness: mut Harness<S, M>) -> Result<image.Image, error.GuiError>
+pub fn render<S, M>(harness: mut Harness<S, M>) -> Result<image.Image, error.GuiError> {
+    return render_view<M>(harness.runtime)
+}
 
 /// Compares a CPU render with a reference image. Tolerance bounds each normalized channel difference.
-pub extern fn snapshot<S, M>(harness: mut Harness<S, M>, expected: image.Image, tolerance: f32 = 0.0) -> Result<bool, error.GuiError>
+pub fn snapshot<S, M>(harness: mut Harness<S, M>, expected: image.Image, tolerance: f32 = 0.0) -> Result<bool, error.GuiError> {
+    return snapshot_view<M>(harness.runtime, expected, tolerance)
+}
 
 /// Clicks an enabled widget in a mounted declarative view without a window.
 pub fn click_view<M>(runtime: mut gui.Runtime<M>, key: str) -> Result<[M], error.GuiError> {

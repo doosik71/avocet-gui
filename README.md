@@ -2,7 +2,7 @@
 
 [Avocet](https://github.com/doosik71/avocet) 언어(`.avo`)로 작성하는 Windows·Linux용 네이티브 GUI 라이브러리입니다.
 
-> **상태: M2 창과 이벤트.** Win32·Wayland·X11 창과 마우스·키보드 이벤트, CPU 단색 사각형 표시를 실행할 수 있습니다. [개발 마일스톤](docs/milestone.md)
+> **상태: M9 안정화 (`0.0.1`).** Win32·Wayland·X11 창, GPU(D3D11/Vulkan 1.1)·CPU(Blend2D) 렌더링, 선언형 위젯, IME, 가상화 목록·표, 접근성(UIA/AT-SPI2), 다중 창·모달, OS 대화상자와 헤드리스 테스트를 제공합니다. [튜토리얼](docs/tutorial.md) · [개발 마일스톤](docs/milestone.md) · [M9 안정화 보고서](docs/reports/m9-stabilization.md)
 
 ## 목표
 
@@ -79,7 +79,7 @@ pub fn main() -> i32 {
 avocet run examples/m2/solid_resize
 ```
 
-선언형 뷰와 메시지 처리는 [실행 가능한 M4 카운터 예제](examples/m4/README.md)에서, IME·편집·클립보드·드래그 앤 드롭·포커스 이동은 [M5 입력 예제](examples/m5/README.md)에서, GPU 렌더링과 성능 벤치마크는 [M6 GPU 예제](examples/m6/README.md)와 [M6 성능 보고서](docs/reports/m6-performance.md)에서, 가상화 목록·표·탐색/오버레이 위젯·애니메이션·그림판 캔버스는 [M7 고급 위젯 예제](examples/m7/README.md)에서, 접근성 트리·다중 창·모달 창·OS 대화상자·모니터별 DPI는 [M8 통합 예제](examples/m8/README.md)에서 확인할 수 있습니다. `gui.run`의 사용 형태는 [카운터 설계 예제](examples/design/counter.avo)에 있습니다.
+선언형 뷰와 메시지 처리는 [실행 가능한 M4 카운터 예제](examples/m4/README.md)에서, IME·편집·클립보드·드래그 앤 드롭·포커스 이동은 [M5 입력 예제](examples/m5/README.md)에서, GPU 렌더링과 성능 벤치마크는 [M6 GPU 예제](examples/m6/README.md)와 [M6 성능 보고서](docs/reports/m6-performance.md)에서, 가상화 목록·표·탐색/오버레이 위젯·애니메이션·그림판 캔버스는 [M7 고급 위젯 예제](examples/m7/README.md)에서, 접근성 트리·다중 창·모달 창·OS 대화상자·모니터별 DPI는 [M8 통합 예제](examples/m8/README.md)에서, M1 7종 워크플로우 통합 검증과 10만 행 가상화 표 벤치마크는 [M9 안정화 예제](examples/m9/README.md)와 [튜토리얼](docs/tutorial.md)에서 확인할 수 있습니다. `gui.run`의 사용 형태는 [카운터 설계 예제](examples/design/counter.avo)에 있습니다.
 
 ## 설계 원칙
 
