@@ -1,0 +1,146 @@
+/// A position in logical pixels.
+pub struct Point {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+}
+
+/// A nonnegative extent in logical pixels.
+pub struct Size {
+    pub w: f32 = 0.0
+    pub h: f32 = 0.0
+}
+
+/// A rectangle with its top-left origin and nonnegative extent in logical pixels.
+pub struct Rect {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub w: f32 = 0.0
+    pub h: f32 = 0.0
+}
+
+/// Distances from each edge in logical pixels.
+pub struct Insets {
+    pub top: f32 = 0.0
+    pub right: f32 = 0.0
+    pub bottom: f32 = 0.0
+    pub left: f32 = 0.0
+}
+
+/// An affine map where x' = xx*x + xy*y + dx and y' = yx*x + yy*y + dy.
+pub struct Transform {
+    pub xx: f32 = 1.0
+    pub xy: f32 = 0.0
+    pub yx: f32 = 0.0
+    pub yy: f32 = 1.0
+    pub dx: f32 = 0.0
+    pub dy: f32 = 0.0
+}
+
+/// Tests containment using inclusive top and left edges and exclusive bottom and right edges.
+pub fn contains(rect: Rect, point: Point) -> bool {
+    return point.x >= rect.x and point.y >= rect.y and point.x < rect.x + rect.w and point.y < rect.y + rect.h
+}
+
+/// Returns the positive-area overlap, or none when the rectangles are disjoint or only touch.
+pub fn intersection(a: Rect, b: Rect) -> Rect? {
+    let left = if a.x > b.x {
+        a.x
+    } else {
+        b.x
+    }
+    let top = if a.y > b.y {
+        a.y
+    } else {
+        b.y
+    }
+    let right_a = a.x + a.w
+    let right_b = b.x + b.w
+    let bottom_a = a.y + a.h
+    let bottom_b = b.y + b.h
+    let right = if right_a < right_b {
+        right_a
+    } else {
+        right_b
+    }
+    let bottom = if bottom_a < bottom_b {
+        bottom_a
+    } else {
+        bottom_b
+    }
+    if right <= left or bottom <= top {
+        return none
+    }
+    return Some(Rect { x: left, y: top, w: right - left, h: bottom - top })
+}
+
+/// Moves each rectangle edge inward. Collapsed extents are clamped to zero.
+pub fn inset(rect: Rect, edges: Insets) -> Rect {
+    let width = rect.w - edges.left - edges.right
+    let height = rect.h - edges.top - edges.bottom
+    return Rect { x: rect.x + edges.left, y: rect.y + edges.top, w: if width > 0.0 {
+        width
+    } else {
+        0.0
+    }, h: if height > 0.0 {
+        height
+    } else {
+        0.0
+    } }
+}
+
+/// Sets the same inset on every edge.
+pub fn uniform_insets(distance: f32) -> Insets {
+    return Insets { top: distance, right: distance, bottom: distance, left: distance }
+}
+
+/// Creates a translation in logical pixels.
+pub fn translation(x: f32, y: f32) -> Transform {
+    return Transform { dx: x, dy: y }
+}
+
+/// Creates an origin-relative scale using dimensionless factors.
+pub fn scaling(x: f32, y: f32) -> Transform {
+    return Transform { xx: x, yy: y }
+}
+
+/// Combines transforms in application order, applying first before second.
+pub fn then(first: Transform, second: Transform) -> Transform {
+    return Transform { xx: second.xx * first.xx + second.xy * first.yx, xy: second.xx * first.xy + second.xy * first.yy, yx: second.yx * first.xx + second.yy * first.yx, yy: second.yx * first.xy + second.yy * first.yy, dx: second.xx * first.dx + second.xy * first.dy + second.dx, dy: second.yx * first.dx + second.yy * first.dy + second.dy }
+}
+
+/// Applies an affine map to a position in logical pixels.
+pub fn transform_point(transform: Transform, point: Point) -> Point {
+    return Point { x: transform.xx * point.x + transform.xy * point.y + transform.dx, y: transform.yx * point.x + transform.yy * point.y + transform.dy }
+}
+
+test "rectangle containment and positive-area intersection" {
+    let a = Rect { x: 1.0, y: 2.0, w: 4.0, h: 6.0 }
+    assert contains(a, Point { x: 1.0, y: 2.0 })
+    assert not contains(a, Point { x: 5.0, y: 3.0 })
+    let overlap = intersection(a, Rect { x: 3.0, y: 1.0, w: 4.0, h: 4.0 })
+    match overlap {
+        Some(overlap) => {
+            assert overlap.x == 3.0 and overlap.y == 2.0
+            assert overlap.w == 2.0 and overlap.h == 3.0
+        }
+        none => {
+            assert false
+        }
+    }
+    let touching = intersection(a, Rect { x: 5.0, y: 3.0, w: 3.0, h: 3.0 })
+    assert match touching {
+        none => true
+        _ => false
+    }
+}
+
+test "uniform insets shrink and clamp collapsed extents" {
+    let inner = inset(Rect { x: 3.0, w: 3.0, h: 8.0 }, uniform_insets(2.0))
+    assert inner.x == 5.0 and inner.y == 2.0
+    assert inner.w == 0.0 and inner.h == 4.0
+}
+
+test "affine transforms compose in application order" {
+    let point = transform_point(then(translation(4.0, 5.0), scaling(2.0, 3.0)), Point { x: 1.0, y: 2.0 })
+    assert point.x == 10.0 and point.y == 21.0
+}

@@ -1,0 +1,48 @@
+use gui
+use gui.ui
+use gui.cmd
+use gui.layout
+use gui.window
+
+struct Counter {
+    count: i64 = 0
+}
+
+enum Msg {
+    Increment
+    Decrement
+    Reset
+}
+
+fn update(state: Counter, msg: Msg) -> (Counter, cmd.Cmd<Msg>) {
+    let mut next = state
+    match msg {
+        Msg.Increment => {
+            next.count += 1
+        }
+        Msg.Decrement => {
+            next.count -= 1
+        }
+        Msg.Reset => {
+            next.count = 0
+        }
+    }
+    return (next, cmd.empty<Msg>())
+}
+
+fn view(state: Counter) -> ui.Node<Msg> {
+    return ui.column<Msg>([ui.text<Msg>("Count: {state.count}", ui.Text { size: 32.0 }), ui.row<Msg>([ui.button<Msg>("-", Msg.Decrement, ui.Button {}), ui.button<Msg>("+", Msg.Increment, ui.Button {}), ui.button<Msg>("Reset", Msg.Reset, ui.Button { variant: ui.Variant.Ghost })], ui.Row { gap: 8.0 })], ui.Column { gap: 16.0, align: layout.Align.Center })
+}
+
+pub fn main() -> i32 {
+    let app = gui.App<Counter, Msg> { state: Counter {}, update: update, view: view, window: window.WindowOptions { title: "Counter", width: 360.0, height: 240.0 } }
+    match gui.run(app) {
+        Ok(_) => {
+            return 0
+        }
+        Err(e) => {
+            std.io.eprintln("gui error: {e.message}")
+            return 1
+        }
+    }
+}

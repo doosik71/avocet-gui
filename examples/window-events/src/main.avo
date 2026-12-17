@@ -1,0 +1,194 @@
+use gui.color
+use gui.error
+use gui.event
+use gui.geom
+use gui.gfx
+use gui.window
+use std.time
+
+fn draw(id: window.WindowId, size: geom.Size) -> Result<(), error.GuiError> {
+    let mut frame = gfx.scene()
+    gfx.fill_rect(frame, geom.Rect { w: size.w, h: size.h }, gfx.Paint.Solid(color.hex(0x2468A0)))
+    return gfx.present(id, frame)
+}
+
+fn interactive(id: window.WindowId) -> Result<(), error.GuiError> {
+    let mut size = geom.Size { w: 640.0, h: 360.0 }
+    while true {
+        match event.wait()? {
+            Some(event.Event.Window(change)) => {
+                match change {
+                    event.WindowEvent.Opened(_) => println("Opened")
+                    event.WindowEvent.Resized { window: _, size: next } => {
+                        size = next
+                        println("Resized {size.w} x {size.h}")
+                    }
+                    event.WindowEvent.RedrawRequested(_) => {
+                        draw(id, size)?
+                        println("RedrawRequested")
+                    }
+                    event.WindowEvent.CloseRequested(_) => {
+                        println("CloseRequested")
+                        return Ok(())
+                    }
+                    _ => {}
+                }
+            }
+            Some(event.Event.Key(key)) => {
+                println("Key")
+                match key.key {
+                    event.Key.Escape => {
+                        return Ok(())
+                    }
+                    _ => {}
+                }
+            }
+            Some(event.Event.Pointer(pointer)) => println("Pointer {pointer.position.x}, {pointer.position.y}")
+            Some(event.Event.Scroll(scroll)) => println("Scroll {scroll.delta.x}, {scroll.delta.y}")
+            _ => {}
+        }
+    }
+    return Ok(())
+}
+
+fn smoke_problem(message: str) -> error.GuiError {
+    return error.GuiError { kind: error.ErrorKind.Other, message: message }
+}
+
+fn expect_frame(id: window.WindowId, want: geom.Size, opening: bool) -> Result<geom.Size, error.GuiError> {
+    let mut opened = not opening
+    let mut resized = false
+    let mut actual = want
+    let start = time.now()
+    while start.elapsed().as_millis() < 3000 {
+        match event.wait(Some(time.ms(50)))? {
+            Some(event.Event.Window(change)) => {
+                match change {
+                    event.WindowEvent.Opened(_) => {
+                        opened = true
+                        println("Opened")
+                    }
+                    event.WindowEvent.Resized { window: _, size: size } => {
+                        if opened and not resized and size.w >= want.w - 1.0 and size.w <= want.w + 1.0 and size.h >= want.h - 1.0 and size.h <= want.h + 1.0 {
+                            resized = true
+                            actual = size
+                            println("Resized {want.w} x {want.h}")
+                        }
+                    }
+                    event.WindowEvent.RedrawRequested(_) => {
+                        if resized {
+                            draw(id, actual)?
+                            println("RedrawRequested")
+                            return Ok(actual)
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    return Err(smoke_problem("timed out waiting for a window frame"))
+}
+
+fn service_display(id: window.WindowId, size: geom.Size) -> Result<(), error.GuiError> {
+    let start = time.now()
+    while start.elapsed().as_millis() < 150 {
+        match event.wait(Some(time.ms(10)))? {
+            Some(event.Event.Window(event.WindowEvent.RedrawRequested(_))) => {
+                draw(id, size)?
+            }
+            _ => {}
+        }
+    }
+    return Ok(())
+}
+
+fn smoke(id: window.WindowId) -> Result<(), error.GuiError> {
+    let initial = geom.Size { w: 640.0, h: 360.0 }
+    let resized = geom.Size { w: 480.0, h: 270.0 }
+    let before = expect_frame(id, initial, true)?
+    service_display(id, before)?
+    let invalid = geom.Size { w: -1.0, h: 100.0 }
+    match window.set_size(id, invalid) {
+        Err(failure) => {
+            match failure.kind {
+                error.ErrorKind.InvalidArgument => {}
+                _ => {
+                    return Err(failure)
+                }
+            }
+        }
+        Ok(_) => {
+            return Err(smoke_problem("accepted an invalid window size"))
+        }
+    }
+    window.set_title(id, "Avocet GUI M2 · 재그리기")?
+    window.set_size(id, resized)?
+    let after = expect_frame(id, resized, false)?
+    service_display(id, after)?
+    return Ok(())
+}
+
+fn report(failure: error.GuiError) -> i32 {
+    std.io.eprintln(failure.message)
+    return 1
+}
+
+pub fn main() -> i32 {
+    let options = window.WindowOptions { title: "Avocet GUI M2", width: 640.0, height: 360.0 }
+    let id = match window.open(options) {
+        Ok(id) => id
+        Err(failure) => {
+            return report(failure)
+        }
+    }
+    let checking = std.env.args().contains("--smoke")
+    let result = if checking {
+        smoke(id)
+    } else {
+        interactive(id)
+    }
+    let closed = window.close(id)
+    match result {
+        Ok(_) => {}
+        Err(failure) => {
+            return report(failure)
+        }
+    }
+    match closed {
+        Ok(_) => {}
+        Err(failure) => {
+            return report(failure)
+        }
+    }
+    if checking {
+        match window.set_title(id, "Closed") {
+            Err(failure) => {
+                match failure.kind {
+                    error.ErrorKind.WindowClosed => {}
+                    _ => {
+                        return report(failure)
+                    }
+                }
+            }
+            Ok(_) => {
+                return report(smoke_problem("accepted a closed window ID"))
+            }
+        }
+    }
+    let start = time.now()
+    while start.elapsed().as_millis() < 1000 {
+        match event.wait(Some(time.ms(50))) {
+            Ok(Some(event.Event.Window(event.WindowEvent.Closed(_)))) => {
+                println("Closed")
+                return 0
+            }
+            Ok(_) => {}
+            Err(failure) => {
+                return report(failure)
+            }
+        }
+    }
+    return report(smoke_problem("timed out waiting for Closed"))
+}

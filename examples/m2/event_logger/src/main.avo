@@ -1,0 +1,400 @@
+use gui.color
+use gui.event
+use gui.geom
+use gui.gfx
+use gui.window
+
+fn format_modifiers(mods: event.Modifiers) -> str {
+    let mut parts: [str] = []
+    if mods.shift {
+        parts.push("shift")
+    }
+    if mods.control {
+        parts.push("ctrl")
+    }
+    if mods.alt {
+        parts.push("alt")
+    }
+    if mods.super {
+        parts.push("super")
+    }
+    if parts.len() == 0 {
+        return "none"
+    }
+    let mut text = ""
+    let mut index: i64 = 0
+    for part in parts {
+        if index > 0 {
+            text = "{text}+{part}"
+        } else {
+            text = part
+        }
+        index += 1
+    }
+    return text
+}
+
+fn pointer_action_name(action: event.PointerAction) -> str {
+    return match action {
+        event.PointerAction.Enter => "enter"
+        event.PointerAction.Move => "move"
+        event.PointerAction.Down => "down"
+        event.PointerAction.Up => "up"
+        event.PointerAction.Leave => "leave"
+        event.PointerAction.Cancel => "cancel"
+    }
+}
+
+fn pointer_button_name(button: event.PointerButton?) -> str {
+    return match button {
+        none => "-"
+        Some(event.PointerButton.Primary) => "primary"
+        Some(event.PointerButton.Secondary) => "secondary"
+        Some(event.PointerButton.Middle) => "middle"
+        Some(event.PointerButton.Back) => "back"
+        Some(event.PointerButton.Forward) => "forward"
+        Some(event.PointerButton.Other(code)) => "other({code})"
+    }
+}
+
+fn key_action_name(action: event.KeyAction) -> str {
+    return match action {
+        event.KeyAction.Down => "down"
+        event.KeyAction.Repeat => "repeat"
+        event.KeyAction.Up => "up"
+    }
+}
+
+fn key_name(key: event.Key) -> str {
+    return match key {
+        event.Key.A => "A"
+        event.Key.B => "B"
+        event.Key.C => "C"
+        event.Key.D => "D"
+        event.Key.E => "E"
+        event.Key.F => "F"
+        event.Key.G => "G"
+        event.Key.H => "H"
+        event.Key.I => "I"
+        event.Key.J => "J"
+        event.Key.K => "K"
+        event.Key.L => "L"
+        event.Key.M => "M"
+        event.Key.N => "N"
+        event.Key.O => "O"
+        event.Key.P => "P"
+        event.Key.Q => "Q"
+        event.Key.R => "R"
+        event.Key.S => "S"
+        event.Key.T => "T"
+        event.Key.U => "U"
+        event.Key.V => "V"
+        event.Key.W => "W"
+        event.Key.X => "X"
+        event.Key.Y => "Y"
+        event.Key.Z => "Z"
+        event.Key.Digit0 => "Digit0"
+        event.Key.Digit1 => "Digit1"
+        event.Key.Digit2 => "Digit2"
+        event.Key.Digit3 => "Digit3"
+        event.Key.Digit4 => "Digit4"
+        event.Key.Digit5 => "Digit5"
+        event.Key.Digit6 => "Digit6"
+        event.Key.Digit7 => "Digit7"
+        event.Key.Digit8 => "Digit8"
+        event.Key.Digit9 => "Digit9"
+        event.Key.F1 => "F1"
+        event.Key.F2 => "F2"
+        event.Key.F3 => "F3"
+        event.Key.F4 => "F4"
+        event.Key.F5 => "F5"
+        event.Key.F6 => "F6"
+        event.Key.F7 => "F7"
+        event.Key.F8 => "F8"
+        event.Key.F9 => "F9"
+        event.Key.F10 => "F10"
+        event.Key.F11 => "F11"
+        event.Key.F12 => "F12"
+        event.Key.ArrowUp => "ArrowUp"
+        event.Key.ArrowDown => "ArrowDown"
+        event.Key.ArrowLeft => "ArrowLeft"
+        event.Key.ArrowRight => "ArrowRight"
+        event.Key.Home => "Home"
+        event.Key.End => "End"
+        event.Key.PageUp => "PageUp"
+        event.Key.PageDown => "PageDown"
+        event.Key.Backspace => "Backspace"
+        event.Key.Delete => "Delete"
+        event.Key.Insert => "Insert"
+        event.Key.Tab => "Tab"
+        event.Key.Enter => "Enter"
+        event.Key.Escape => "Escape"
+        event.Key.Space => "Space"
+        event.Key.Minus => "Minus"
+        event.Key.Equal => "Equal"
+        event.Key.LeftBracket => "LeftBracket"
+        event.Key.RightBracket => "RightBracket"
+        event.Key.Backslash => "Backslash"
+        event.Key.Semicolon => "Semicolon"
+        event.Key.Quote => "Quote"
+        event.Key.Comma => "Comma"
+        event.Key.Period => "Period"
+        event.Key.Slash => "Slash"
+        event.Key.Backtick => "Backtick"
+        event.Key.Shift => "Shift"
+        event.Key.Control => "Control"
+        event.Key.Alt => "Alt"
+        event.Key.Super => "Super"
+        event.Key.CapsLock => "CapsLock"
+        event.Key.NumLock => "NumLock"
+        event.Key.ScrollLock => "ScrollLock"
+        event.Key.PrintScreen => "PrintScreen"
+        event.Key.Pause => "Pause"
+        event.Key.Unknown(raw) => "Unknown({raw})"
+        _ => "OtherKey"
+    }
+}
+
+fn draw_indicator(id: window.WindowId, width: f32, height: f32, focused: bool, pointer_inside: bool, pointer_pos: geom.Point, pressed: bool) -> bool {
+    let mut frame = gfx.scene()
+    let bg = if focused {
+        color.rgb(0.11, 0.14, 0.20)
+    } else {
+        color.rgb(0.20, 0.20, 0.22)
+    }
+    gfx.fill_rect(frame, geom.Rect { x: 0.0, y: 0.0, w: width, h: height }, gfx.Paint.Solid(bg))
+
+    if pointer_inside {
+        let dot_size: f32 = if pressed {
+            24.0
+        } else {
+            14.0
+        }
+        let dot_color = if pressed {
+            color.rgb(0.98, 0.48, 0.22)
+        } else {
+            color.rgb(0.25, 0.82, 0.96)
+        }
+        let half = dot_size / 2.0
+        gfx.fill_rect(frame, geom.Rect { x: pointer_pos.x - half, y: pointer_pos.y - half, w: dot_size, h: dot_size }, gfx.Paint.Solid(dot_color))
+    }
+
+    match gfx.present(id, frame) {
+        Ok(_) => {
+            return true
+        }
+        Err(e) => {
+            std.io.eprintln("present error: {e.message}")
+            return false
+        }
+    }
+}
+
+fn print_window_event(seq: i64, win_event: event.WindowEvent) {
+    match win_event {
+        event.WindowEvent.Opened(_) => {
+            println("[#{seq}] window opened")
+        }
+        event.WindowEvent.CloseRequested(_) => {
+            println("[#{seq}] window close_requested")
+        }
+        event.WindowEvent.Closed(_) => {
+            println("[#{seq}] window closed")
+        }
+        event.WindowEvent.Focused(_) => {
+            println("[#{seq}] window focused")
+        }
+        event.WindowEvent.Unfocused(_) => {
+            println("[#{seq}] window unfocused")
+        }
+        event.WindowEvent.RedrawRequested(_) => {
+            println("[#{seq}] window redraw_requested")
+        }
+        event.WindowEvent.Resized { window: _, size: size } => {
+            println("[#{seq}] window resized {size.w:.1}x{size.h:.1}")
+        }
+        event.WindowEvent.Moved { window: _, position: pos } => {
+            println("[#{seq}] window moved ({pos.x:.1}, {pos.y:.1})")
+        }
+        event.WindowEvent.ScaleChanged { window: _, scale: scale } => {
+            println("[#{seq}] window scale_changed {scale:.2}")
+        }
+    }
+}
+
+pub fn main() -> i32 {
+    let options = window.WindowOptions { title: "M2 Event Logger", width: 640.0, height: 400.0 }
+    let opened = window.open(options)
+    let id = match opened {
+        Ok(id) => id
+        Err(e) => {
+            std.io.eprintln("open error: {e.message}")
+            return 1
+        }
+    }
+
+    let mut width: f32 = options.width
+    let mut height: f32 = options.height
+    let mut focused = match window.is_focused(id) {
+        Ok(value) => value
+        Err(_) => true
+    }
+    let mut pointer_inside = false
+    let mut pointer_pos = geom.Point { x: 0.0, y: 0.0 }
+    let mut pressed = false
+    let mut log_moves = true
+    let mut seq: i64 = 0
+    let mut running = true
+
+    println("=== M2 Event Logger ===")
+    println("Interact with the window (move/click/wheel/keys/resize/focus) to inspect event order.")
+    println("  M                  : Toggle pointer move log lines (currently on)")
+    println("  Esc / Close button : Close window and print final Closed event")
+
+    while running {
+        let mut needs_redraw = false
+        match event.wait(none) {
+            Ok(Some(event.Event.Window(win_event))) => {
+                seq += 1
+                print_window_event(seq, win_event)
+                match win_event {
+                    event.WindowEvent.Resized { window: _, size: size } => {
+                        width = size.w
+                        height = size.h
+                        needs_redraw = true
+                    }
+                    event.WindowEvent.Focused(_) => {
+                        focused = true
+                        needs_redraw = true
+                    }
+                    event.WindowEvent.Unfocused(_) => {
+                        focused = false
+                        pressed = false
+                        needs_redraw = true
+                    }
+                    event.WindowEvent.RedrawRequested(_) => {
+                        needs_redraw = true
+                    }
+                    event.WindowEvent.ScaleChanged { window: _, scale: _ } => {
+                        needs_redraw = true
+                    }
+                    event.WindowEvent.CloseRequested(_) => {
+                        running = false
+                    }
+                    _ => {}
+                }
+            }
+            Ok(Some(event.Event.Pointer(pointer))) => {
+                let is_move = match pointer.action {
+                    event.PointerAction.Move => true
+                    _ => false
+                }
+                if not is_move or log_moves {
+                    seq += 1
+                    let action = pointer_action_name(pointer.action)
+                    let btn = pointer_button_name(pointer.button)
+                    let mods = format_modifiers(pointer.modifiers)
+                    println("[#{seq}] pointer {action} pos=({pointer.position.x:.1}, {pointer.position.y:.1}) btn={btn} mods={mods}")
+                }
+                pointer_pos = pointer.position
+                match pointer.action {
+                    event.PointerAction.Enter => {
+                        pointer_inside = true
+                        needs_redraw = true
+                    }
+                    event.PointerAction.Move => {
+                        pointer_inside = true
+                        needs_redraw = true
+                    }
+                    event.PointerAction.Down => {
+                        pointer_inside = true
+                        pressed = true
+                        needs_redraw = true
+                    }
+                    event.PointerAction.Up => {
+                        pressed = false
+                        needs_redraw = true
+                    }
+                    event.PointerAction.Leave => {
+                        pointer_inside = false
+                        pressed = false
+                        needs_redraw = true
+                    }
+                    event.PointerAction.Cancel => {
+                        pressed = false
+                        needs_redraw = true
+                    }
+                }
+            }
+            Ok(Some(event.Event.Scroll(scroll))) => {
+                seq += 1
+                let mods = format_modifiers(scroll.modifiers)
+                println("[#{seq}] scroll delta=({scroll.delta.x:.1}, {scroll.delta.y:.1}) pos=({scroll.position.x:.1}, {scroll.position.y:.1}) mods={mods}")
+            }
+            Ok(Some(event.Event.Key(key_event))) => {
+                seq += 1
+                let action = key_action_name(key_event.action)
+                let name = key_name(key_event.key)
+                let mods = format_modifiers(key_event.modifiers)
+                println("[#{seq}] key {action} {name} mods={mods}")
+                match key_event.action {
+                    event.KeyAction.Down => {
+                        match key_event.key {
+                            event.Key.M => {
+                                log_moves = not log_moves
+                                println("  -> pointer move logging: {log_moves}")
+                            }
+                            event.Key.Escape => {
+                                running = false
+                            }
+                            _ => {}
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Ok(Some(_)) => {
+                seq += 1
+                println("[#{seq}] other event")
+            }
+            Ok(none) => {}
+            Err(e) => {
+                std.io.eprintln("event error: {e.message}")
+                return 1
+            }
+        }
+
+        if running and needs_redraw {
+            if not draw_indicator(id, width, height, focused, pointer_inside, pointer_pos, pressed) {
+                return 1
+            }
+        }
+    }
+
+    match window.close(id) {
+        Ok(_) => {}
+        Err(e) => {
+            std.io.eprintln("close error: {e.message}")
+            return 1
+        }
+    }
+
+    let mut draining = true
+    while draining {
+        match event.poll() {
+            Ok(Some(event.Event.Window(win_event))) => {
+                seq += 1
+                print_window_event(seq, win_event)
+            }
+            Ok(Some(_)) => {}
+            Ok(none) => {
+                draining = false
+            }
+            Err(_) => {
+                draining = false
+            }
+        }
+    }
+
+    return 0
+}

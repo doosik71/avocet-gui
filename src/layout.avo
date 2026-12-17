@@ -5,3 +5,39 @@ pub enum Align {
     End
     Stretch
 }
+
+/// A preferred size measured intrinsically, in logical pixels, or by relative fill weight.
+pub enum Length {
+    Auto
+    Pixels(f32)
+    Fill(f32)
+}
+
+/// Distributes free space along a container's main axis.
+pub enum Justify {
+    Start
+    Center
+    End
+    SpaceBetween
+    SpaceAround
+    SpaceEvenly
+}
+
+/// The main direction of a container.
+pub enum Axis {
+    Horizontal
+    Vertical
+}
+
+/// Controls whether children continue on a new line when space runs out.
+pub enum Wrap {
+    NoWrap
+    Wrap
+}
+
+/// A grid row or column sized by content, logical pixels, or relative fraction.
+pub enum Track {
+    Auto
+    Pixels(f32)
+    Fraction(f32)
+}

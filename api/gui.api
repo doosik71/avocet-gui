@@ -1,40 +1,1189 @@
 gui.App	pub state: S
 gui.App	pub struct App<S, M>
+gui.App	pub theme: gui.style.Theme? = none
+gui.App	pub theme_mode: gui.style.ThemeMode = style.ThemeMode.System
 gui.App	pub update: fn(S, M) -> (S, gui.cmd.Cmd<M>)
 gui.App	pub view: fn(S) -> gui.ui.Node<M>
 gui.App	pub window: gui.window.WindowOptions = window.WindowOptions {}
-gui.ErrorKind	pub enum ErrorKind
-gui.ErrorKind	variant Other
-gui.ErrorKind	variant Unsupported
-gui.GuiError	pub kind: ErrorKind
-gui.GuiError	pub message: str
-gui.GuiError	pub struct GuiError
+gui.anim.Easing	pub enum Easing
+gui.anim.Easing	variant Bezier { x1: f32, y1: f32, x2: f32, y2: f32 }
+gui.anim.Easing	variant EaseIn
+gui.anim.Easing	variant EaseInOut
+gui.anim.Easing	variant EaseOut
+gui.anim.Easing	variant Linear
+gui.anim.Motion	pub enum Motion
+gui.anim.Motion	variant Spring(Spring)
+gui.anim.Motion	variant Timed(Transition)
+gui.anim.Spring	pub damping: f32 = 26.0
+gui.anim.Spring	pub mass: f32 = 1.0
+gui.anim.Spring	pub stiffness: f32 = 170.0
+gui.anim.Spring	pub struct Spring
+gui.anim.Transition	pub delay: std.time.Duration? = none
+gui.anim.Transition	pub duration: std.time.Duration
+gui.anim.Transition	pub easing: Easing = Easing.EaseInOut
+gui.anim.Transition	pub struct Transition
+gui.clipboard.read_image	pub fn read_image() -> Result<image.Image?, error.GuiError>
+gui.clipboard.read_text	pub fn read_text() -> Result<str?, error.GuiError>
+gui.clipboard.write_image	pub fn write_image(content: image.Image) -> Result<(), error.GuiError>
+gui.clipboard.write_text	pub fn write_text(content: str) -> Result<(), error.GuiError>
 gui.cmd.Cmd	pub struct Cmd<M>
+gui.cmd.after	pub fn after<M>(delay: time.Duration, message: M) -> Cmd<M>
+gui.cmd.batch	pub fn batch<M>(commands: [Cmd<M>]) -> Cmd<M>
+gui.cmd.close_window	pub fn close_window<M>(id: window.WindowId) -> Cmd<M>
+gui.cmd.copy_text	pub fn copy_text<M>(content: str) -> Cmd<M>
 gui.cmd.empty	pub fn empty<M>() -> Cmd<M>
+gui.cmd.focus	pub fn focus<M>(key: str) -> Cmd<M>
+gui.cmd.next_frame	pub fn next_frame<M>(message: M) -> Cmd<M>
+gui.cmd.open_files	pub fn open_files<M>(options: dialog.OpenOptions, on_result: fn(Result<[str]?, error.GuiError>) -> M) -> Cmd<M>
+gui.cmd.perform	pub fn perform<M, T>(work: fn() -> T, on_result: fn(T) -> M) -> Cmd<M>
+gui.cmd.save_file	pub fn save_file<M>(options: dialog.SaveOptions, on_result: fn(Result<str?, error.GuiError>) -> M) -> Cmd<M>
+gui.cmd.set_theme_mode	pub fn set_theme_mode<M>(mode: style.ThemeMode) -> Cmd<M>
+gui.cmd.show_message	pub fn show_message<M>(options: dialog.MessageOptions, on_result: fn(Result<dialog.MessageAnswer, error.GuiError>) -> M) -> Cmd<M>
+gui.color.Color	pub a: f32 = 1.0
+gui.color.Color	pub b: f32 = 0.0
+gui.color.Color	pub g: f32 = 0.0
+gui.color.Color	pub r: f32 = 0.0
+gui.color.Color	pub struct Color
+gui.color.Gradient	pub enum Gradient
+gui.color.Gradient	variant Linear { start: gui.geom.Point, end: gui.geom.Point, stops: [Stop] }
+gui.color.Gradient	variant Radial { center: gui.geom.Point, radius: f32, stops: [Stop] }
+gui.color.Stop	pub at: f32
+gui.color.Stop	pub color: Color
+gui.color.Stop	pub struct Stop
+gui.color.hex	pub fn hex(rrggbb: i64) -> Color
+gui.color.mix	pub fn mix(from: Color, to: Color, amount: f32) -> Color
+gui.color.rgb	pub fn rgb(r: f32, g: f32, b: f32) -> Color
+gui.color.rgba	pub fn rgba(r: f32, g: f32, b: f32, a: f32) -> Color
+gui.dialog.FileFilter	pub extensions: [str]
+gui.dialog.FileFilter	pub name: str
+gui.dialog.FileFilter	pub struct FileFilter
+gui.dialog.MessageAnswer	pub enum MessageAnswer
+gui.dialog.MessageAnswer	variant Cancel
+gui.dialog.MessageAnswer	variant No
+gui.dialog.MessageAnswer	variant Ok
+gui.dialog.MessageAnswer	variant Yes
+gui.dialog.MessageButtons	pub enum MessageButtons
+gui.dialog.MessageButtons	variant Ok
+gui.dialog.MessageButtons	variant OkCancel
+gui.dialog.MessageButtons	variant YesNo
+gui.dialog.MessageKind	pub enum MessageKind
+gui.dialog.MessageKind	variant Error
+gui.dialog.MessageKind	variant Information
+gui.dialog.MessageKind	variant Question
+gui.dialog.MessageKind	variant Warning
+gui.dialog.MessageOptions	pub buttons: MessageButtons = MessageButtons.Ok
+gui.dialog.MessageOptions	pub kind: MessageKind = MessageKind.Information
+gui.dialog.MessageOptions	pub message: str = ""
+gui.dialog.MessageOptions	pub struct MessageOptions
+gui.dialog.MessageOptions	pub title: str = ""
+gui.dialog.OpenOptions	pub directories: bool = false
+gui.dialog.OpenOptions	pub filters: [FileFilter]? = none
+gui.dialog.OpenOptions	pub initial_directory: str? = none
+gui.dialog.OpenOptions	pub multiple: bool = false
+gui.dialog.OpenOptions	pub struct OpenOptions
+gui.dialog.OpenOptions	pub title: str = ""
+gui.dialog.SaveOptions	pub filters: [FileFilter]? = none
+gui.dialog.SaveOptions	pub initial_directory: str? = none
+gui.dialog.SaveOptions	pub struct SaveOptions
+gui.dialog.SaveOptions	pub suggested_name: str? = none
+gui.dialog.SaveOptions	pub title: str = ""
+gui.dialog.open_files	pub fn open_files(parent: window.WindowId?, options: OpenOptions = OpenOptions {}) -> Result<[str]?, error.GuiError>
+gui.dialog.save_file	pub fn save_file(parent: window.WindowId?, options: SaveOptions = SaveOptions {}) -> Result<str?, error.GuiError>
+gui.dialog.show_message	pub fn show_message(parent: window.WindowId?, options: MessageOptions = MessageOptions {}) -> Result<MessageAnswer, error.GuiError>
+gui.error.ErrorKind	pub enum ErrorKind
+gui.error.ErrorKind	variant Decode
+gui.error.ErrorKind	variant InvalidArgument
+gui.error.ErrorKind	variant Io
+gui.error.ErrorKind	variant Other
+gui.error.ErrorKind	variant PermissionDenied
+gui.error.ErrorKind	variant Render
+gui.error.ErrorKind	variant Unavailable
+gui.error.ErrorKind	variant Unsupported
+gui.error.ErrorKind	variant WindowClosed
+gui.error.GuiError	pub kind: ErrorKind
+gui.error.GuiError	pub message: str
+gui.error.GuiError	pub struct GuiError
+gui.event.Composition	pub selection: TextRange? = none
+gui.event.Composition	pub struct Composition
+gui.event.Composition	pub text: str
+gui.event.Composition	pub window: gui.window.WindowId
+gui.event.Event	pub enum Event
+gui.event.Event	variant FilesDropped(FilesDropped)
+gui.event.Event	variant Gesture(GestureEvent)
+gui.event.Event	variant Ime(ImeEvent)
+gui.event.Event	variant Key(KeyEvent)
+gui.event.Event	variant Pointer(PointerEvent)
+gui.event.Event	variant Scroll(ScrollEvent)
+gui.event.Event	variant TextInput(TextEvent)
+gui.event.Event	variant ThemeChanged
+gui.event.Event	variant Window(WindowEvent)
+gui.event.FilesDropped	pub paths: [str]
+gui.event.FilesDropped	pub position: gui.geom.Point
+gui.event.FilesDropped	pub struct FilesDropped
+gui.event.FilesDropped	pub window: gui.window.WindowId
+gui.event.GestureEvent	pub position: gui.geom.Point
+gui.event.GestureEvent	pub rotation: f32 = 0.0
+gui.event.GestureEvent	pub scale: f32 = 1.0
+gui.event.GestureEvent	pub struct GestureEvent
+gui.event.GestureEvent	pub window: gui.window.WindowId
+gui.event.Handler	pub fn handle(self, current: Event) -> Result<RunControl<Self>, gui.error.GuiError>
+gui.event.Handler	pub trait Handler
+gui.event.ImeEvent	pub enum ImeEvent
+gui.event.ImeEvent	variant Cancel(gui.window.WindowId)
+gui.event.ImeEvent	variant Commit(TextEvent)
+gui.event.ImeEvent	variant Start(gui.window.WindowId)
+gui.event.ImeEvent	variant Update(Composition)
+gui.event.Key	pub enum Key
+gui.event.Key	variant A
+gui.event.Key	variant Alt
+gui.event.Key	variant ArrowDown
+gui.event.Key	variant ArrowLeft
+gui.event.Key	variant ArrowRight
+gui.event.Key	variant ArrowUp
+gui.event.Key	variant B
+gui.event.Key	variant Backslash
+gui.event.Key	variant Backspace
+gui.event.Key	variant Backtick
+gui.event.Key	variant C
+gui.event.Key	variant CapsLock
+gui.event.Key	variant Comma
+gui.event.Key	variant Control
+gui.event.Key	variant D
+gui.event.Key	variant Delete
+gui.event.Key	variant Digit0
+gui.event.Key	variant Digit1
+gui.event.Key	variant Digit2
+gui.event.Key	variant Digit3
+gui.event.Key	variant Digit4
+gui.event.Key	variant Digit5
+gui.event.Key	variant Digit6
+gui.event.Key	variant Digit7
+gui.event.Key	variant Digit8
+gui.event.Key	variant Digit9
+gui.event.Key	variant E
+gui.event.Key	variant End
+gui.event.Key	variant Enter
+gui.event.Key	variant Equal
+gui.event.Key	variant Escape
+gui.event.Key	variant F
+gui.event.Key	variant F1
+gui.event.Key	variant F10
+gui.event.Key	variant F11
+gui.event.Key	variant F12
+gui.event.Key	variant F13
+gui.event.Key	variant F14
+gui.event.Key	variant F15
+gui.event.Key	variant F16
+gui.event.Key	variant F17
+gui.event.Key	variant F18
+gui.event.Key	variant F19
+gui.event.Key	variant F2
+gui.event.Key	variant F20
+gui.event.Key	variant F21
+gui.event.Key	variant F22
+gui.event.Key	variant F23
+gui.event.Key	variant F24
+gui.event.Key	variant F3
+gui.event.Key	variant F4
+gui.event.Key	variant F5
+gui.event.Key	variant F6
+gui.event.Key	variant F7
+gui.event.Key	variant F8
+gui.event.Key	variant F9
+gui.event.Key	variant G
+gui.event.Key	variant H
+gui.event.Key	variant Home
+gui.event.Key	variant I
+gui.event.Key	variant Insert
+gui.event.Key	variant J
+gui.event.Key	variant K
+gui.event.Key	variant L
+gui.event.Key	variant LeftBracket
+gui.event.Key	variant M
+gui.event.Key	variant Minus
+gui.event.Key	variant N
+gui.event.Key	variant NumLock
+gui.event.Key	variant O
+gui.event.Key	variant P
+gui.event.Key	variant PageDown
+gui.event.Key	variant PageUp
+gui.event.Key	variant Pause
+gui.event.Key	variant Period
+gui.event.Key	variant PrintScreen
+gui.event.Key	variant Q
+gui.event.Key	variant Quote
+gui.event.Key	variant R
+gui.event.Key	variant RightBracket
+gui.event.Key	variant S
+gui.event.Key	variant ScrollLock
+gui.event.Key	variant Semicolon
+gui.event.Key	variant Shift
+gui.event.Key	variant Slash
+gui.event.Key	variant Space
+gui.event.Key	variant Super
+gui.event.Key	variant T
+gui.event.Key	variant Tab
+gui.event.Key	variant U
+gui.event.Key	variant Unknown(i64)
+gui.event.Key	variant V
+gui.event.Key	variant W
+gui.event.Key	variant X
+gui.event.Key	variant Y
+gui.event.Key	variant Z
+gui.event.KeyAction	pub enum KeyAction
+gui.event.KeyAction	variant Down
+gui.event.KeyAction	variant Repeat
+gui.event.KeyAction	variant Up
+gui.event.KeyEvent	pub action: KeyAction
+gui.event.KeyEvent	pub key: Key
+gui.event.KeyEvent	pub modifiers: Modifiers
+gui.event.KeyEvent	pub struct KeyEvent
+gui.event.KeyEvent	pub window: gui.window.WindowId
+gui.event.Modifiers	pub alt: bool = false
+gui.event.Modifiers	pub control: bool = false
+gui.event.Modifiers	pub shift: bool = false
+gui.event.Modifiers	pub struct Modifiers
+gui.event.Modifiers	pub super: bool = false
+gui.event.PointerAction	pub enum PointerAction
+gui.event.PointerAction	variant Cancel
+gui.event.PointerAction	variant Down
+gui.event.PointerAction	variant Enter
+gui.event.PointerAction	variant Leave
+gui.event.PointerAction	variant Move
+gui.event.PointerAction	variant Up
+gui.event.PointerButton	pub enum PointerButton
+gui.event.PointerButton	variant Back
+gui.event.PointerButton	variant Forward
+gui.event.PointerButton	variant Middle
+gui.event.PointerButton	variant Other(i64)
+gui.event.PointerButton	variant Primary
+gui.event.PointerButton	variant Secondary
+gui.event.PointerDevice	pub enum PointerDevice
+gui.event.PointerDevice	variant Mouse
+gui.event.PointerDevice	variant Pen
+gui.event.PointerDevice	variant Touch
+gui.event.PointerEvent	pub action: PointerAction
+gui.event.PointerEvent	pub button: PointerButton? = none
+gui.event.PointerEvent	pub device: PointerDevice
+gui.event.PointerEvent	pub id: i64
+gui.event.PointerEvent	pub modifiers: Modifiers = Modifiers {}
+gui.event.PointerEvent	pub position: gui.geom.Point
+gui.event.PointerEvent	pub pressure: f32? = none
+gui.event.PointerEvent	pub struct PointerEvent
+gui.event.PointerEvent	pub window: gui.window.WindowId
+gui.event.RunControl	pub enum RunControl<S>
+gui.event.RunControl	variant Continue(S)
+gui.event.RunControl	variant Exit(S)
+gui.event.ScrollEvent	pub delta: gui.geom.Point
+gui.event.ScrollEvent	pub modifiers: Modifiers = Modifiers {}
+gui.event.ScrollEvent	pub position: gui.geom.Point
+gui.event.ScrollEvent	pub struct ScrollEvent
+gui.event.ScrollEvent	pub window: gui.window.WindowId
+gui.event.TextEvent	pub struct TextEvent
+gui.event.TextEvent	pub text: str
+gui.event.TextEvent	pub window: gui.window.WindowId
+gui.event.TextRange	pub end: i64
+gui.event.TextRange	pub start: i64
+gui.event.TextRange	pub struct TextRange
+gui.event.WindowEvent	pub enum WindowEvent
+gui.event.WindowEvent	variant CloseRequested(gui.window.WindowId)
+gui.event.WindowEvent	variant Closed(gui.window.WindowId)
+gui.event.WindowEvent	variant Focused(gui.window.WindowId)
+gui.event.WindowEvent	variant Moved { window: gui.window.WindowId, position: gui.geom.Point }
+gui.event.WindowEvent	variant Opened(gui.window.WindowId)
+gui.event.WindowEvent	variant RedrawRequested(gui.window.WindowId)
+gui.event.WindowEvent	variant Resized { window: gui.window.WindowId, size: gui.geom.Size }
+gui.event.WindowEvent	variant ScaleChanged { window: gui.window.WindowId, scale: f32 }
+gui.event.WindowEvent	variant Unfocused(gui.window.WindowId)
+gui.event.poll	pub fn poll() -> Result<Event?, error.GuiError>
+gui.event.run	pub fn run<S: Handler>(handler: S) -> Result<S, error.GuiError>
+gui.event.wait	pub fn wait(timeout: time.Duration? = none) -> Result<Event?, error.GuiError>
+gui.geom.Insets	pub bottom: f32 = 0.0
+gui.geom.Insets	pub left: f32 = 0.0
+gui.geom.Insets	pub right: f32 = 0.0
+gui.geom.Insets	pub struct Insets
+gui.geom.Insets	pub top: f32 = 0.0
+gui.geom.Point	pub struct Point
+gui.geom.Point	pub x: f32 = 0.0
+gui.geom.Point	pub y: f32 = 0.0
+gui.geom.Rect	pub h: f32 = 0.0
+gui.geom.Rect	pub struct Rect
+gui.geom.Rect	pub w: f32 = 0.0
+gui.geom.Rect	pub x: f32 = 0.0
+gui.geom.Rect	pub y: f32 = 0.0
+gui.geom.Size	pub h: f32 = 0.0
+gui.geom.Size	pub struct Size
+gui.geom.Size	pub w: f32 = 0.0
+gui.geom.Transform	pub dx: f32 = 0.0
+gui.geom.Transform	pub dy: f32 = 0.0
+gui.geom.Transform	pub struct Transform
+gui.geom.Transform	pub xx: f32 = 1.0
+gui.geom.Transform	pub xy: f32 = 0.0
+gui.geom.Transform	pub yx: f32 = 0.0
+gui.geom.Transform	pub yy: f32 = 1.0
+gui.geom.contains	pub fn contains(rect: Rect, point: Point) -> bool
+gui.geom.inset	pub fn inset(rect: Rect, edges: Insets) -> Rect
+gui.geom.intersection	pub fn intersection(a: Rect, b: Rect) -> Rect?
+gui.geom.scaling	pub fn scaling(x: f32, y: f32) -> Transform
+gui.geom.then	pub fn then(first: Transform, second: Transform) -> Transform
+gui.geom.transform_point	pub fn transform_point(transform: Transform, point: Point) -> Point
+gui.geom.translation	pub fn translation(x: f32, y: f32) -> Transform
+gui.geom.uniform_insets	pub fn uniform_insets(distance: f32) -> Insets
+gui.gfx.DrawCommand	pub enum DrawCommand
+gui.gfx.DrawCommand	variant FillPath { path: Path, paint: Paint }
+gui.gfx.DrawCommand	variant FillRect { rect: gui.geom.Rect, paint: Paint }
+gui.gfx.DrawCommand	variant FillRoundedRect { rect: gui.geom.Rect, radius: f32, paint: Paint }
+gui.gfx.DrawCommand	variant Image { image: gui.image.Image, destination: gui.geom.Rect }
+gui.gfx.DrawCommand	variant PopClip
+gui.gfx.DrawCommand	variant PopLayer
+gui.gfx.DrawCommand	variant PopTransform
+gui.gfx.DrawCommand	variant PushClip(gui.geom.Rect)
+gui.gfx.DrawCommand	variant PushLayer(f32)
+gui.gfx.DrawCommand	variant PushTransform(gui.geom.Transform)
+gui.gfx.DrawCommand	variant Shadow { path: Path, shadow: Shadow }
+gui.gfx.DrawCommand	variant StrokePath { path: Path, paint: Paint, stroke: Stroke }
+gui.gfx.DrawCommand	variant Text { bounds: gui.geom.Rect, spans: [gui.text.Span] }
+gui.gfx.FillRule	pub enum FillRule
+gui.gfx.FillRule	variant EvenOdd
+gui.gfx.FillRule	variant NonZero
+gui.gfx.LineCap	pub enum LineCap
+gui.gfx.LineCap	variant Butt
+gui.gfx.LineCap	variant Round
+gui.gfx.LineCap	variant Square
+gui.gfx.LineJoin	pub enum LineJoin
+gui.gfx.LineJoin	variant Bevel
+gui.gfx.LineJoin	variant Miter
+gui.gfx.LineJoin	variant Round
+gui.gfx.Paint	pub enum Paint
+gui.gfx.Paint	variant Gradient(gui.color.Gradient)
+gui.gfx.Paint	variant Solid(gui.color.Color)
+gui.gfx.Path	pub fill_rule: FillRule = FillRule.NonZero
+gui.gfx.Path	pub struct Path
+gui.gfx.Path	pub verbs: [PathVerb]
+gui.gfx.PathVerb	pub enum PathVerb
+gui.gfx.PathVerb	variant Close
+gui.gfx.PathVerb	variant CubicTo { first: gui.geom.Point, second: gui.geom.Point, end: gui.geom.Point }
+gui.gfx.PathVerb	variant LineTo(gui.geom.Point)
+gui.gfx.PathVerb	variant MoveTo(gui.geom.Point)
+gui.gfx.PathVerb	variant QuadraticTo { control: gui.geom.Point, end: gui.geom.Point }
+gui.gfx.Scene	pub struct Scene
+gui.gfx.Shadow	pub blur: f32 = 0.0
+gui.gfx.Shadow	pub color: gui.color.Color = color.Color { a: 0.3 }
+gui.gfx.Shadow	pub offset: gui.geom.Point = geom.Point {}
+gui.gfx.Shadow	pub spread: f32 = 0.0
+gui.gfx.Shadow	pub struct Shadow
+gui.gfx.Stroke	pub cap: LineCap = LineCap.Butt
+gui.gfx.Stroke	pub dash_offset: f32 = 0.0
+gui.gfx.Stroke	pub dashes: [f32]? = none
+gui.gfx.Stroke	pub join: LineJoin = LineJoin.Miter
+gui.gfx.Stroke	pub miter_limit: f32 = 4.0
+gui.gfx.Stroke	pub struct Stroke
+gui.gfx.Stroke	pub width: f32 = 1.0
+gui.gfx.draw_image	pub fn draw_image(scene: mut Scene, image: image.Image, destination: geom.Rect)
+gui.gfx.draw_shadow	pub fn draw_shadow(scene: mut Scene, path: Path, shadow: Shadow)
+gui.gfx.draw_text	pub fn draw_text(scene: mut Scene, bounds: geom.Rect, spans: [text.Span])
+gui.gfx.fill_path	pub fn fill_path(scene: mut Scene, path: Path, paint: Paint)
+gui.gfx.fill_rect	pub fn fill_rect(scene: mut Scene, rect: geom.Rect, paint: Paint)
+gui.gfx.fill_rounded_rect	pub fn fill_rounded_rect(scene: mut Scene, rect: geom.Rect, radius: f32, paint: Paint)
+gui.gfx.pop_clip	pub fn pop_clip(scene: mut Scene)
+gui.gfx.pop_layer	pub fn pop_layer(scene: mut Scene)
+gui.gfx.pop_transform	pub fn pop_transform(scene: mut Scene)
+gui.gfx.present	pub fn present(id: window.WindowId, scene: Scene) -> Result<(), error.GuiError>
+gui.gfx.push	pub fn push(scene: mut Scene, command: DrawCommand)
+gui.gfx.push_clip	pub fn push_clip(scene: mut Scene, rect: geom.Rect)
+gui.gfx.push_layer	pub fn push_layer(scene: mut Scene, opacity: f32)
+gui.gfx.push_transform	pub fn push_transform(scene: mut Scene, transform: geom.Transform)
+gui.gfx.scene	pub fn scene() -> Scene
+gui.gfx.stroke_path	pub fn stroke_path(scene: mut Scene, path: Path, paint: Paint, stroke: Stroke)
+gui.image.DecodeOptions	pub format: Format = Format.Auto
+gui.image.DecodeOptions	pub height: i64? = none
+gui.image.DecodeOptions	pub struct DecodeOptions
+gui.image.DecodeOptions	pub width: i64? = none
+gui.image.Format	pub enum Format
+gui.image.Format	variant Auto
+gui.image.Format	variant Jpeg
+gui.image.Format	variant Png
+gui.image.Format	variant Svg
+gui.image.Image	pub struct Image
+gui.image.decode	pub fn decode(bytes: [u8], options: DecodeOptions = DecodeOptions {}) -> Result<Image, error.GuiError>
+gui.image.from_rgba	pub fn from_rgba(width: i64, height: i64, pixels: [u8]) -> Result<Image, error.GuiError>
+gui.image.height	pub fn height(image: Image) -> i64
+gui.image.load	pub fn load(path: str, options: DecodeOptions = DecodeOptions {}) -> Result<Image, error.GuiError>
+gui.image.rgba	pub fn rgba(image: Image) -> [u8]
+gui.image.width	pub fn width(image: Image) -> i64
 gui.layout.Align	pub enum Align
 gui.layout.Align	variant Center
 gui.layout.Align	variant End
 gui.layout.Align	variant Start
 gui.layout.Align	variant Stretch
-gui.run	pub fn run<S, M>(app: App<S, M>) -> Result<(), GuiError>
+gui.layout.Axis	pub enum Axis
+gui.layout.Axis	variant Horizontal
+gui.layout.Axis	variant Vertical
+gui.layout.Justify	pub enum Justify
+gui.layout.Justify	variant Center
+gui.layout.Justify	variant End
+gui.layout.Justify	variant SpaceAround
+gui.layout.Justify	variant SpaceBetween
+gui.layout.Justify	variant SpaceEvenly
+gui.layout.Justify	variant Start
+gui.layout.Length	pub enum Length
+gui.layout.Length	variant Auto
+gui.layout.Length	variant Fill(f32)
+gui.layout.Length	variant Pixels(f32)
+gui.layout.Track	pub enum Track
+gui.layout.Track	variant Auto
+gui.layout.Track	variant Fraction(f32)
+gui.layout.Track	variant Pixels(f32)
+gui.layout.Wrap	pub enum Wrap
+gui.layout.Wrap	variant NoWrap
+gui.layout.Wrap	variant Wrap
+gui.run	pub fn run<S, M>(app: App<S, M>) -> Result<(), error.GuiError>
+gui.style.Palette	pub accent: gui.color.Color = color.Color { r: 0.12, g: 0.32, b: 0.78 }
+gui.style.Palette	pub accent_text: gui.color.Color = color.Color { r: 1.0, g: 1.0, b: 1.0 }
+gui.style.Palette	pub background: gui.color.Color = color.Color { r: 1.0, g: 1.0, b: 1.0 }
+gui.style.Palette	pub border: gui.color.Color = color.Color { r: 0.72, g: 0.72, b: 0.75 }
+gui.style.Palette	pub danger: gui.color.Color = color.Color { r: 0.69, g: 0.13, b: 0.16 }
+gui.style.Palette	pub focus: gui.color.Color = color.Color { r: 0.12, g: 0.32, b: 0.78 }
+gui.style.Palette	pub muted_text: gui.color.Color = color.Color { r: 0.34, g: 0.34, b: 0.36 }
+gui.style.Palette	pub struct Palette
+gui.style.Palette	pub surface: gui.color.Color = color.Color { r: 0.95, g: 0.95, b: 0.95 }
+gui.style.Palette	pub text: gui.color.Color = color.Color { r: 0.08, g: 0.08, b: 0.09 }
+gui.style.Theme	pub corner_radius: f32 = 4.0
+gui.style.Theme	pub palette: Palette = Palette {}
+gui.style.Theme	pub struct Theme
+gui.style.Theme	pub typography: Typography = Typography {}
+gui.style.ThemeMode	pub enum ThemeMode
+gui.style.ThemeMode	variant Dark
+gui.style.ThemeMode	variant Light
+gui.style.ThemeMode	variant System
+gui.style.Typography	pub body_size: f32 = 14.0
+gui.style.Typography	pub caption_size: f32 = 12.0
+gui.style.Typography	pub family: str? = none
+gui.style.Typography	pub struct Typography
+gui.style.Typography	pub title_size: f32 = 22.0
+gui.style.dark	pub fn dark() -> Theme
+gui.style.light	pub fn light() -> Theme
+gui.style.system	pub fn system() -> Theme
+gui.testing.Harness	pub struct Harness<S, M>
+gui.testing.NodeInfo	pub bounds: gui.geom.Rect
+gui.testing.NodeInfo	pub enabled: bool = true
+gui.testing.NodeInfo	pub key: str
+gui.testing.NodeInfo	pub label: str? = none
+gui.testing.NodeInfo	pub struct NodeInfo
+gui.testing.click	pub fn click<S, M>(harness: mut Harness<S, M>, key: str) -> Result<(), error.GuiError>
+gui.testing.find	pub fn find<S, M>(harness: Harness<S, M>, key: str) -> NodeInfo?
+gui.testing.mount	pub fn mount<S, M>(app: gui.App<S, M>, size: geom.Size? = none) -> Result<Harness<S, M>, error.GuiError>
+gui.testing.press_key	pub fn press_key<S, M>(harness: mut Harness<S, M>, key: event.Key, modifiers: event.Modifiers = event.Modifiers {}) -> Result<(), error.GuiError>
+gui.testing.render	pub fn render<S, M>(harness: mut Harness<S, M>) -> Result<image.Image, error.GuiError>
+gui.testing.snapshot	pub fn snapshot<S, M>(harness: mut Harness<S, M>, expected: image.Image, tolerance: f32 = 0.0) -> Result<bool, error.GuiError>
+gui.testing.state	pub fn state<S, M>(harness: Harness<S, M>) -> S
+gui.testing.type_text	pub fn type_text<S, M>(harness: mut Harness<S, M>, content: str) -> Result<(), error.GuiError>
+gui.text.Direction	pub enum Direction
+gui.text.Direction	variant Auto
+gui.text.Direction	variant LeftToRight
+gui.text.Direction	variant RightToLeft
+gui.text.Font	pub struct Font
+gui.text.FontWeight	pub enum FontWeight
+gui.text.FontWeight	variant Black
+gui.text.FontWeight	variant Bold
+gui.text.FontWeight	variant Light
+gui.text.FontWeight	variant Medium
+gui.text.FontWeight	variant Regular
+gui.text.FontWeight	variant Semibold
+gui.text.FontWeight	variant Thin
+gui.text.Metrics	pub baseline: f32
+gui.text.Metrics	pub height: f32
+gui.text.Metrics	pub lines: i64
+gui.text.Metrics	pub struct Metrics
+gui.text.Metrics	pub width: f32
+gui.text.Span	pub content: str
+gui.text.Span	pub struct Span
+gui.text.Span	pub style: TextStyle = TextStyle {}
+gui.text.TextStyle	pub color: gui.color.Color? = none
+gui.text.TextStyle	pub direction: Direction = Direction.Auto
+gui.text.TextStyle	pub family: str? = none
+gui.text.TextStyle	pub font: Font? = none
+gui.text.TextStyle	pub italic: bool = false
+gui.text.TextStyle	pub line_height: f32? = none
+gui.text.TextStyle	pub size: f32 = 14.0
+gui.text.TextStyle	pub struct TextStyle
+gui.text.TextStyle	pub weight: FontWeight = FontWeight.Regular
+gui.text.load_font	pub fn load_font(path: str) -> Result<Font, error.GuiError>
+gui.text.measure	pub fn measure(content: str, style: TextStyle = TextStyle {}, max_width: f32? = none) -> Result<Metrics, error.GuiError>
+gui.text.measure_spans	pub fn measure_spans(spans: [Span], max_width: f32? = none) -> Result<Metrics, error.GuiError>
+gui.ui.Animate	pub enabled: bool = true
+gui.ui.Animate	pub height: gui.layout.Length = layout.Length.Auto
+gui.ui.Animate	pub key: str? = none
+gui.ui.Animate	pub label: str? = none
+gui.ui.Animate	pub margin: gui.geom.Insets = geom.Insets {}
+gui.ui.Animate	pub padding: gui.geom.Insets = geom.Insets {}
+gui.ui.Animate	pub property: AnimatedProperty = AnimatedProperty.All
+gui.ui.Animate	pub struct Animate
+gui.ui.Animate	pub tooltip: str? = none
+gui.ui.Animate	pub visible: bool = true
+gui.ui.Animate	pub width: gui.layout.Length = layout.Length.Auto
+gui.ui.AnimatedProperty	pub enum AnimatedProperty
+gui.ui.AnimatedProperty	variant All
+gui.ui.AnimatedProperty	variant Bounds
+gui.ui.AnimatedProperty	variant Color
+gui.ui.AnimatedProperty	variant Opacity
+gui.ui.Badge	pub enabled: bool = true
+gui.ui.Badge	pub height: gui.layout.Length = layout.Length.Auto
+gui.ui.Badge	pub key: str? = none
+gui.ui.Badge	pub label: str? = none
+gui.ui.Badge	pub margin: gui.geom.Insets = geom.Insets {}
+gui.ui.Badge	pub padding: gui.geom.Insets = geom.Insets {}
+gui.ui.Badge	pub struct Badge
+gui.ui.Badge	pub tooltip: str? = none
+gui.ui.Badge	pub variant: Variant = Variant.Neutral
+gui.ui.Badge	pub visible: bool = true
+gui.ui.Badge	pub width: gui.layout.Length = layout.Length.Auto
+gui.ui.Button	pub enabled: bool = true
+gui.ui.Button	pub height: gui.layout.Length = layout.Length.Auto
+gui.ui.Button	pub key: str? = none
+gui.ui.Button	pub label: str? = none
+gui.ui.Button	pub margin: gui.geom.Insets = geom.Insets {}
+gui.ui.Button	pub padding: gui.geom.Insets = geom.Insets {}
 gui.ui.Button	pub struct Button
+gui.ui.Button	pub tooltip: str? = none
 gui.ui.Button	pub variant: Variant = Variant.Primary
+gui.ui.Button	pub visible: bool = true
+gui.ui.Button	pub width: gui.layout.Length = layout.Length.Auto
+gui.ui.Canvas	pub enabled: bool = true
+gui.ui.Canvas	pub height: gui.layout.Length = layout.Length.Auto
+gui.ui.Canvas	pub key: str? = none
+gui.ui.Canvas	pub label: str? = none
+gui.ui.Canvas	pub margin: gui.geom.Insets = geom.Insets {}
+gui.ui.Canvas	pub padding: gui.geom.Insets = geom.Insets {}
+gui.ui.Canvas	pub struct Canvas
+gui.ui.Canvas	pub tooltip: str? = none
+gui.ui.Canvas	pub visible: bool = true
+gui.ui.Canvas	pub width: gui.layout.Length = layout.Length.Auto
+gui.ui.Card	pub elevated: bool = false
+gui.ui.Card	pub enabled: bool = true
+gui.ui.Card	pub height: gui.layout.Length = layout.Length.Auto
+gui.ui.Card	pub key: str? = none
+gui.ui.Card	pub label: str? = none
+gui.ui.Card	pub margin: gui.geom.Insets = geom.Insets {}
+gui.ui.Card	pub padding: gui.geom.Insets = geom.Insets {}
+gui.ui.Card	pub struct Card
+gui.ui.Card	pub tooltip: str? = none
+gui.ui.Card	pub visible: bool = true
+gui.ui.Card	pub width: gui.layout.Length = layout.Length.Auto
+gui.ui.Checkbox	pub enabled: bool = true
+gui.ui.Checkbox	pub height: gui.layout.Length = layout.Length.Auto
+gui.ui.Checkbox	pub key: str? = none
+gui.ui.Checkbox	pub label: str? = none
+gui.ui.Checkbox	pub margin: gui.geom.Insets = geom.Insets {}
+gui.ui.Checkbox	pub padding: gui.geom.Insets = geom.Insets {}
+gui.ui.Checkbox	pub struct Checkbox
+gui.ui.Checkbox	pub tooltip: str? = none
+gui.ui.Checkbox	pub visible: bool = true
+gui.ui.Checkbox	pub width: gui.layout.Length = layout.Length.Auto
 gui.ui.Column	pub align: gui.layout.Align = layout.Align.Start
+gui.ui.Column	pub enabled: bool = true
 gui.ui.Column	pub gap: f32 = 0.0
+gui.ui.Column	pub height: gui.layout.Length = layout.Length.Auto
+gui.ui.Column	pub justify: gui.layout.Justify = layout.Justify.Start
+gui.ui.Column	pub key: str? = none
+gui.ui.Column	pub label: str? = none
+gui.ui.Column	pub margin: gui.geom.Insets = geom.Insets {}
+gui.ui.Column	pub padding: gui.geom.Insets = geom.Insets {}
 gui.ui.Column	pub struct Column
+gui.ui.Column	pub tooltip: str? = none
+gui.ui.Column	pub visible: bool = true
+gui.ui.Column	pub width: gui.layout.Length = layout.Length.Auto
+gui.ui.ComboBox	pub enabled: bool = true
+gui.ui.ComboBox	pub height: gui.layout.Length = layout.Length.Auto
+gui.ui.ComboBox	pub key: str? = none
+gui.ui.ComboBox	pub label: str? = none
+gui.ui.ComboBox	pub margin: gui.geom.Insets = geom.Insets {}
+gui.ui.ComboBox	pub padding: gui.geom.Insets = geom.Insets {}
+gui.ui.ComboBox	pub placeholder: str = ""
+gui.ui.ComboBox	pub struct ComboBox
+gui.ui.ComboBox	pub tooltip: str? = none
+gui.ui.ComboBox	pub visible: bool = true
+gui.ui.ComboBox	pub width: gui.layout.Length = layout.Length.Auto
+gui.ui.Container	pub background: gui.color.Color? = none
+gui.ui.Container	pub border: gui.color.Color? = none
+gui.ui.Container	pub corner_radius: f32 = 0.0
+gui.ui.Container	pub enabled: bool = true
+gui.ui.Container	pub height: gui.layout.Length = layout.Length.Auto
+gui.ui.Container	pub key: str? = none
+gui.ui.Container	pub label: str? = none
+gui.ui.Container	pub margin: gui.geom.Insets = geom.Insets {}
+gui.ui.Container	pub padding: gui.geom.Insets = geom.Insets {}
+gui.ui.Container	pub struct Container
+gui.ui.Container	pub tooltip: str? = none
+gui.ui.Container	pub visible: bool = true
+gui.ui.Container	pub width: gui.layout.Length = layout.Length.Auto
+gui.ui.ContextMenu	pub enabled: bool = true
+gui.ui.ContextMenu	pub height: gui.layout.Length = layout.Length.Auto
+gui.ui.ContextMenu	pub key: str? = none
+gui.ui.ContextMenu	pub label: str? = none
+gui.ui.ContextMenu	pub margin: gui.geom.Insets = geom.Insets {}
+gui.ui.ContextMenu	pub padding: gui.geom.Insets = geom.Insets {}
+gui.ui.ContextMenu	pub struct ContextMenu
+gui.ui.ContextMenu	pub tooltip: str? = none
+gui.ui.ContextMenu	pub visible: bool = true
+gui.ui.ContextMenu	pub width: gui.layout.Length = layout.Length.Auto
+gui.ui.Dialog	pub enabled: bool = true
+gui.ui.Dialog	pub height: gui.layout.Length = layout.Length.Auto
+gui.ui.Dialog	pub key: str? = none
+gui.ui.Dialog	pub label: str? = none
+gui.ui.Dialog	pub margin: gui.geom.Insets = geom.Insets {}
+gui.ui.Dialog	pub on_dismiss: M? = none
+gui.ui.Dialog	pub open: bool = true
+gui.ui.Dialog	pub padding: gui.geom.Insets = geom.Insets {}
+gui.ui.Dialog	pub struct Dialog<M>
+gui.ui.Dialog	pub tooltip: str? = none
+gui.ui.Dialog	pub visible: bool = true
+gui.ui.Dialog	pub width: gui.layout.Length = layout.Length.Auto
+gui.ui.Divider	pub axis: gui.layout.Axis = layout.Axis.Horizontal
+gui.ui.Divider	pub enabled: bool = true
+gui.ui.Divider	pub height: gui.layout.Length = layout.Length.Auto
+gui.ui.Divider	pub key: str? = none
+gui.ui.Divider	pub label: str? = none
+gui.ui.Divider	pub margin: gui.geom.Insets = geom.Insets {}
+gui.ui.Divider	pub padding: gui.geom.Insets = geom.Insets {}
+gui.ui.Divider	pub struct Divider
+gui.ui.Divider	pub thickness: f32 = 1.0
+gui.ui.Divider	pub tooltip: str? = none
+gui.ui.Divider	pub visible: bool = true
+gui.ui.Divider	pub width: gui.layout.Length = layout.Length.Auto
+gui.ui.DragData	pub enum DragData
+gui.ui.DragData	variant Bytes { mime_type: str, bytes: [u8] }
+gui.ui.DragData	variant Files([str])
+gui.ui.DragData	variant Text(str)
+gui.ui.DragOperation	pub enum DragOperation
+gui.ui.DragOperation	variant Copy
+gui.ui.DragOperation	variant Link
+gui.ui.DragOperation	variant Move
+gui.ui.DragSource	pub enabled: bool = true
+gui.ui.DragSource	pub height: gui.layout.Length = layout.Length.Auto
+gui.ui.DragSource	pub key: str? = none
+gui.ui.DragSource	pub label: str? = none
+gui.ui.DragSource	pub margin: gui.geom.Insets = geom.Insets {}
+gui.ui.DragSource	pub operation: DragOperation = DragOperation.Copy
+gui.ui.DragSource	pub padding: gui.geom.Insets = geom.Insets {}
+gui.ui.DragSource	pub struct DragSource
+gui.ui.DragSource	pub tooltip: str? = none
+gui.ui.DragSource	pub visible: bool = true
+gui.ui.DragSource	pub width: gui.layout.Length = layout.Length.Auto
+gui.ui.DropTarget	pub enabled: bool = true
+gui.ui.DropTarget	pub height: gui.layout.Length = layout.Length.Auto
+gui.ui.DropTarget	pub key: str? = none
+gui.ui.DropTarget	pub label: str? = none
+gui.ui.DropTarget	pub margin: gui.geom.Insets = geom.Insets {}
+gui.ui.DropTarget	pub operation: DragOperation = DragOperation.Copy
+gui.ui.DropTarget	pub padding: gui.geom.Insets = geom.Insets {}
+gui.ui.DropTarget	pub struct DropTarget
+gui.ui.DropTarget	pub tooltip: str? = none
+gui.ui.DropTarget	pub visible: bool = true
+gui.ui.DropTarget	pub width: gui.layout.Length = layout.Length.Auto
+gui.ui.FocusScope	pub enabled: bool = true
+gui.ui.FocusScope	pub height: gui.layout.Length = layout.Length.Auto
+gui.ui.FocusScope	pub initial_focus: str? = none
+gui.ui.FocusScope	pub key: str? = none
+gui.ui.FocusScope	pub label: str? = none
+gui.ui.FocusScope	pub margin: gui.geom.Insets = geom.Insets {}
+gui.ui.FocusScope	pub padding: gui.geom.Insets = geom.Insets {}
+gui.ui.FocusScope	pub struct FocusScope
+gui.ui.FocusScope	pub tooltip: str? = none
+gui.ui.FocusScope	pub trap: bool = false
+gui.ui.FocusScope	pub visible: bool = true
+gui.ui.FocusScope	pub width: gui.layout.Length = layout.Length.Auto
+gui.ui.Grid	pub column_gap: f32 = 0.0
+gui.ui.Grid	pub enabled: bool = true
+gui.ui.Grid	pub height: gui.layout.Length = layout.Length.Auto
+gui.ui.Grid	pub key: str? = none
+gui.ui.Grid	pub label: str? = none
+gui.ui.Grid	pub margin: gui.geom.Insets = geom.Insets {}
+gui.ui.Grid	pub padding: gui.geom.Insets = geom.Insets {}
+gui.ui.Grid	pub row_gap: f32 = 0.0
+gui.ui.Grid	pub rows: [gui.layout.Track]? = none
+gui.ui.Grid	pub struct Grid
+gui.ui.Grid	pub tooltip: str? = none
+gui.ui.Grid	pub visible: bool = true
+gui.ui.Grid	pub width: gui.layout.Length = layout.Length.Auto
+gui.ui.Icon	pub color: gui.color.Color? = none
+gui.ui.Icon	pub enabled: bool = true
+gui.ui.Icon	pub height: gui.layout.Length = layout.Length.Auto
+gui.ui.Icon	pub key: str? = none
+gui.ui.Icon	pub label: str? = none
+gui.ui.Icon	pub margin: gui.geom.Insets = geom.Insets {}
+gui.ui.Icon	pub padding: gui.geom.Insets = geom.Insets {}
+gui.ui.Icon	pub size: f32 = 20.0
+gui.ui.Icon	pub struct Icon
+gui.ui.Icon	pub tooltip: str? = none
+gui.ui.Icon	pub visible: bool = true
+gui.ui.Icon	pub width: gui.layout.Length = layout.Length.Auto
+gui.ui.IconButton	pub enabled: bool = true
+gui.ui.IconButton	pub height: gui.layout.Length = layout.Length.Auto
+gui.ui.IconButton	pub key: str? = none
+gui.ui.IconButton	pub label: str? = none
+gui.ui.IconButton	pub margin: gui.geom.Insets = geom.Insets {}
+gui.ui.IconButton	pub padding: gui.geom.Insets = geom.Insets {}
+gui.ui.IconButton	pub struct IconButton
+gui.ui.IconButton	pub tooltip: str? = none
+gui.ui.IconButton	pub variant: Variant = Variant.Primary
+gui.ui.IconButton	pub visible: bool = true
+gui.ui.IconButton	pub width: gui.layout.Length = layout.Length.Auto
+gui.ui.Image	pub enabled: bool = true
+gui.ui.Image	pub height: gui.layout.Length = layout.Length.Auto
+gui.ui.Image	pub key: str? = none
+gui.ui.Image	pub label: str? = none
+gui.ui.Image	pub margin: gui.geom.Insets = geom.Insets {}
+gui.ui.Image	pub padding: gui.geom.Insets = geom.Insets {}
+gui.ui.Image	pub preserve_aspect: bool = true
+gui.ui.Image	pub struct Image
+gui.ui.Image	pub tooltip: str? = none
+gui.ui.Image	pub visible: bool = true
+gui.ui.Image	pub width: gui.layout.Length = layout.Length.Auto
+gui.ui.KeyBinding	pub key: gui.event.Key
+gui.ui.KeyBinding	pub message: M
+gui.ui.KeyBinding	pub modifiers: gui.event.Modifiers = event.Modifiers {}
+gui.ui.KeyBinding	pub struct KeyBinding<M>
+gui.ui.Keymap	pub enabled: bool = true
+gui.ui.Keymap	pub height: gui.layout.Length = layout.Length.Auto
+gui.ui.Keymap	pub key: str? = none
+gui.ui.Keymap	pub label: str? = none
+gui.ui.Keymap	pub margin: gui.geom.Insets = geom.Insets {}
+gui.ui.Keymap	pub padding: gui.geom.Insets = geom.Insets {}
+gui.ui.Keymap	pub struct Keymap
+gui.ui.Keymap	pub tooltip: str? = none
+gui.ui.Keymap	pub visible: bool = true
+gui.ui.Keymap	pub width: gui.layout.Length = layout.Length.Auto
+gui.ui.List	pub enabled: bool = true
+gui.ui.List	pub height: gui.layout.Length = layout.Length.Auto
+gui.ui.List	pub key: str? = none
+gui.ui.List	pub label: str? = none
+gui.ui.List	pub margin: gui.geom.Insets = geom.Insets {}
+gui.ui.List	pub overscan: i64 = 2
+gui.ui.List	pub padding: gui.geom.Insets = geom.Insets {}
+gui.ui.List	pub row_height: f32 = 32.0
+gui.ui.List	pub struct List
+gui.ui.List	pub tooltip: str? = none
+gui.ui.List	pub visible: bool = true
+gui.ui.List	pub width: gui.layout.Length = layout.Length.Auto
+gui.ui.MenuBar	pub enabled: bool = true
+gui.ui.MenuBar	pub height: gui.layout.Length = layout.Length.Auto
+gui.ui.MenuBar	pub key: str? = none
+gui.ui.MenuBar	pub label: str? = none
+gui.ui.MenuBar	pub margin: gui.geom.Insets = geom.Insets {}
+gui.ui.MenuBar	pub padding: gui.geom.Insets = geom.Insets {}
+gui.ui.MenuBar	pub struct MenuBar
+gui.ui.MenuBar	pub tooltip: str? = none
+gui.ui.MenuBar	pub visible: bool = true
+gui.ui.MenuBar	pub width: gui.layout.Length = layout.Length.Auto
+gui.ui.MenuItem	pub enum MenuItem<M>
+gui.ui.MenuItem	variant Action { label: str, message: M, enabled: bool }
+gui.ui.MenuItem	variant Separator
+gui.ui.MenuItem	variant Submenu { label: str, items: [MenuItem<M>] }
 gui.ui.Node	pub struct Node<M>
+gui.ui.NumberInput	pub enabled: bool = true
+gui.ui.NumberInput	pub height: gui.layout.Length = layout.Length.Auto
+gui.ui.NumberInput	pub key: str? = none
+gui.ui.NumberInput	pub label: str? = none
+gui.ui.NumberInput	pub margin: gui.geom.Insets = geom.Insets {}
+gui.ui.NumberInput	pub max: f32? = none
+gui.ui.NumberInput	pub min: f32? = none
+gui.ui.NumberInput	pub padding: gui.geom.Insets = geom.Insets {}
+gui.ui.NumberInput	pub step: f32 = 1.0
+gui.ui.NumberInput	pub struct NumberInput
+gui.ui.NumberInput	pub tooltip: str? = none
+gui.ui.NumberInput	pub visible: bool = true
+gui.ui.NumberInput	pub width: gui.layout.Length = layout.Length.Auto
+gui.ui.Placement	pub enum Placement
+gui.ui.Placement	variant Above
+gui.ui.Placement	variant Below
+gui.ui.Placement	variant Left
+gui.ui.Placement	variant Right
+gui.ui.Popover	pub enabled: bool = true
+gui.ui.Popover	pub height: gui.layout.Length = layout.Length.Auto
+gui.ui.Popover	pub key: str? = none
+gui.ui.Popover	pub label: str? = none
+gui.ui.Popover	pub margin: gui.geom.Insets = geom.Insets {}
+gui.ui.Popover	pub on_dismiss: M? = none
+gui.ui.Popover	pub open: bool = false
+gui.ui.Popover	pub padding: gui.geom.Insets = geom.Insets {}
+gui.ui.Popover	pub placement: Placement = Placement.Below
+gui.ui.Popover	pub struct Popover<M>
+gui.ui.Popover	pub tooltip: str? = none
+gui.ui.Popover	pub visible: bool = true
+gui.ui.Popover	pub width: gui.layout.Length = layout.Length.Auto
+gui.ui.Progress	pub enabled: bool = true
+gui.ui.Progress	pub height: gui.layout.Length = layout.Length.Auto
+gui.ui.Progress	pub key: str? = none
+gui.ui.Progress	pub label: str? = none
+gui.ui.Progress	pub margin: gui.geom.Insets = geom.Insets {}
+gui.ui.Progress	pub padding: gui.geom.Insets = geom.Insets {}
+gui.ui.Progress	pub struct Progress
+gui.ui.Progress	pub tooltip: str? = none
+gui.ui.Progress	pub visible: bool = true
+gui.ui.Progress	pub width: gui.layout.Length = layout.Length.Auto
+gui.ui.Radio	pub enabled: bool = true
+gui.ui.Radio	pub height: gui.layout.Length = layout.Length.Auto
+gui.ui.Radio	pub key: str? = none
+gui.ui.Radio	pub label: str? = none
+gui.ui.Radio	pub margin: gui.geom.Insets = geom.Insets {}
+gui.ui.Radio	pub padding: gui.geom.Insets = geom.Insets {}
+gui.ui.Radio	pub struct Radio
+gui.ui.Radio	pub tooltip: str? = none
+gui.ui.Radio	pub visible: bool = true
+gui.ui.Radio	pub width: gui.layout.Length = layout.Length.Auto
+gui.ui.ResizeHandler	pub send: fn(f32) -> M
+gui.ui.ResizeHandler	pub struct ResizeHandler<M>
+gui.ui.RichText	pub enabled: bool = true
+gui.ui.RichText	pub height: gui.layout.Length = layout.Length.Auto
+gui.ui.RichText	pub key: str? = none
+gui.ui.RichText	pub label: str? = none
+gui.ui.RichText	pub margin: gui.geom.Insets = geom.Insets {}
+gui.ui.RichText	pub padding: gui.geom.Insets = geom.Insets {}
+gui.ui.RichText	pub struct RichText
+gui.ui.RichText	pub tooltip: str? = none
+gui.ui.RichText	pub visible: bool = true
+gui.ui.RichText	pub width: gui.layout.Length = layout.Length.Auto
+gui.ui.RichText	pub wrap: bool = true
+gui.ui.Row	pub align: gui.layout.Align = layout.Align.Start
+gui.ui.Row	pub enabled: bool = true
 gui.ui.Row	pub gap: f32 = 0.0
+gui.ui.Row	pub height: gui.layout.Length = layout.Length.Auto
+gui.ui.Row	pub justify: gui.layout.Justify = layout.Justify.Start
+gui.ui.Row	pub key: str? = none
+gui.ui.Row	pub label: str? = none
+gui.ui.Row	pub margin: gui.geom.Insets = geom.Insets {}
+gui.ui.Row	pub padding: gui.geom.Insets = geom.Insets {}
 gui.ui.Row	pub struct Row
+gui.ui.Row	pub tooltip: str? = none
+gui.ui.Row	pub visible: bool = true
+gui.ui.Row	pub width: gui.layout.Length = layout.Length.Auto
+gui.ui.Scroll	pub axis: gui.layout.Axis = layout.Axis.Vertical
+gui.ui.Scroll	pub enabled: bool = true
+gui.ui.Scroll	pub height: gui.layout.Length = layout.Length.Auto
+gui.ui.Scroll	pub key: str? = none
+gui.ui.Scroll	pub label: str? = none
+gui.ui.Scroll	pub margin: gui.geom.Insets = geom.Insets {}
+gui.ui.Scroll	pub padding: gui.geom.Insets = geom.Insets {}
+gui.ui.Scroll	pub show_scrollbar: bool = true
+gui.ui.Scroll	pub struct Scroll
+gui.ui.Scroll	pub tooltip: str? = none
+gui.ui.Scroll	pub visible: bool = true
+gui.ui.Scroll	pub width: gui.layout.Length = layout.Length.Auto
+gui.ui.Select	pub enabled: bool = true
+gui.ui.Select	pub height: gui.layout.Length = layout.Length.Auto
+gui.ui.Select	pub key: str? = none
+gui.ui.Select	pub label: str? = none
+gui.ui.Select	pub margin: gui.geom.Insets = geom.Insets {}
+gui.ui.Select	pub padding: gui.geom.Insets = geom.Insets {}
+gui.ui.Select	pub placeholder: str = ""
+gui.ui.Select	pub struct Select
+gui.ui.Select	pub tooltip: str? = none
+gui.ui.Select	pub visible: bool = true
+gui.ui.Select	pub width: gui.layout.Length = layout.Length.Auto
+gui.ui.Slider	pub enabled: bool = true
+gui.ui.Slider	pub height: gui.layout.Length = layout.Length.Auto
+gui.ui.Slider	pub key: str? = none
+gui.ui.Slider	pub label: str? = none
+gui.ui.Slider	pub margin: gui.geom.Insets = geom.Insets {}
+gui.ui.Slider	pub max: f32 = 1.0
+gui.ui.Slider	pub min: f32 = 0.0
+gui.ui.Slider	pub padding: gui.geom.Insets = geom.Insets {}
+gui.ui.Slider	pub step: f32? = none
+gui.ui.Slider	pub struct Slider
+gui.ui.Slider	pub tooltip: str? = none
+gui.ui.Slider	pub visible: bool = true
+gui.ui.Slider	pub width: gui.layout.Length = layout.Length.Auto
+gui.ui.SortDirection	pub enum SortDirection
+gui.ui.SortDirection	variant Ascending
+gui.ui.SortDirection	variant Descending
+gui.ui.SortHandler	pub send: fn(TableSort) -> M
+gui.ui.SortHandler	pub struct SortHandler<M>
+gui.ui.Spacer	pub enabled: bool = true
+gui.ui.Spacer	pub height: gui.layout.Length = layout.Length.Auto
+gui.ui.Spacer	pub key: str? = none
+gui.ui.Spacer	pub label: str? = none
+gui.ui.Spacer	pub margin: gui.geom.Insets = geom.Insets {}
+gui.ui.Spacer	pub padding: gui.geom.Insets = geom.Insets {}
+gui.ui.Spacer	pub struct Spacer
+gui.ui.Spacer	pub tooltip: str? = none
+gui.ui.Spacer	pub visible: bool = true
+gui.ui.Spacer	pub width: gui.layout.Length = layout.Length.Auto
+gui.ui.Spinner	pub enabled: bool = true
+gui.ui.Spinner	pub height: gui.layout.Length = layout.Length.Auto
+gui.ui.Spinner	pub key: str? = none
+gui.ui.Spinner	pub label: str? = none
+gui.ui.Spinner	pub margin: gui.geom.Insets = geom.Insets {}
+gui.ui.Spinner	pub padding: gui.geom.Insets = geom.Insets {}
+gui.ui.Spinner	pub size: f32 = 20.0
+gui.ui.Spinner	pub struct Spinner
+gui.ui.Spinner	pub tooltip: str? = none
+gui.ui.Spinner	pub visible: bool = true
+gui.ui.Spinner	pub width: gui.layout.Length = layout.Length.Auto
+gui.ui.Split	pub axis: gui.layout.Axis = layout.Axis.Horizontal
+gui.ui.Split	pub enabled: bool = true
+gui.ui.Split	pub height: gui.layout.Length = layout.Length.Auto
+gui.ui.Split	pub key: str? = none
+gui.ui.Split	pub label: str? = none
+gui.ui.Split	pub margin: gui.geom.Insets = geom.Insets {}
+gui.ui.Split	pub on_resize: ResizeHandler<M>? = none
+gui.ui.Split	pub padding: gui.geom.Insets = geom.Insets {}
+gui.ui.Split	pub ratio: f32 = 0.5
+gui.ui.Split	pub struct Split<M>
+gui.ui.Split	pub tooltip: str? = none
+gui.ui.Split	pub visible: bool = true
+gui.ui.Split	pub width: gui.layout.Length = layout.Length.Auto
+gui.ui.Stack	pub enabled: bool = true
+gui.ui.Stack	pub height: gui.layout.Length = layout.Length.Auto
+gui.ui.Stack	pub horizontal: gui.layout.Align = layout.Align.Start
+gui.ui.Stack	pub key: str? = none
+gui.ui.Stack	pub label: str? = none
+gui.ui.Stack	pub margin: gui.geom.Insets = geom.Insets {}
+gui.ui.Stack	pub padding: gui.geom.Insets = geom.Insets {}
+gui.ui.Stack	pub struct Stack
+gui.ui.Stack	pub tooltip: str? = none
+gui.ui.Stack	pub vertical: gui.layout.Align = layout.Align.Start
+gui.ui.Stack	pub visible: bool = true
+gui.ui.Stack	pub width: gui.layout.Length = layout.Length.Auto
+gui.ui.Switch	pub enabled: bool = true
+gui.ui.Switch	pub height: gui.layout.Length = layout.Length.Auto
+gui.ui.Switch	pub key: str? = none
+gui.ui.Switch	pub label: str? = none
+gui.ui.Switch	pub margin: gui.geom.Insets = geom.Insets {}
+gui.ui.Switch	pub padding: gui.geom.Insets = geom.Insets {}
+gui.ui.Switch	pub struct Switch
+gui.ui.Switch	pub tooltip: str? = none
+gui.ui.Switch	pub visible: bool = true
+gui.ui.Switch	pub width: gui.layout.Length = layout.Length.Auto
+gui.ui.Tab	pub child: Node<M>
+gui.ui.Tab	pub struct Tab<M>
+gui.ui.Tab	pub title: str
+gui.ui.Table	pub enabled: bool = true
+gui.ui.Table	pub height: gui.layout.Length = layout.Length.Auto
+gui.ui.Table	pub key: str? = none
+gui.ui.Table	pub label: str? = none
+gui.ui.Table	pub margin: gui.geom.Insets = geom.Insets {}
+gui.ui.Table	pub on_sort: SortHandler<M>? = none
+gui.ui.Table	pub padding: gui.geom.Insets = geom.Insets {}
+gui.ui.Table	pub row_height: f32 = 32.0
+gui.ui.Table	pub sort: TableSort? = none
+gui.ui.Table	pub struct Table<M>
+gui.ui.Table	pub tooltip: str? = none
+gui.ui.Table	pub visible: bool = true
+gui.ui.Table	pub width: gui.layout.Length = layout.Length.Auto
+gui.ui.TableColumn	pub min_width: f32 = 0.0
+gui.ui.TableColumn	pub resizable: bool = true
+gui.ui.TableColumn	pub sortable: bool = false
+gui.ui.TableColumn	pub struct TableColumn
+gui.ui.TableColumn	pub title: str
+gui.ui.TableColumn	pub width: gui.layout.Length = layout.Length.Auto
+gui.ui.TableSort	pub column: i64
+gui.ui.TableSort	pub direction: SortDirection
+gui.ui.TableSort	pub struct TableSort
+gui.ui.Tabs	pub enabled: bool = true
+gui.ui.Tabs	pub height: gui.layout.Length = layout.Length.Auto
+gui.ui.Tabs	pub key: str? = none
+gui.ui.Tabs	pub label: str? = none
+gui.ui.Tabs	pub margin: gui.geom.Insets = geom.Insets {}
+gui.ui.Tabs	pub padding: gui.geom.Insets = geom.Insets {}
+gui.ui.Tabs	pub struct Tabs
+gui.ui.Tabs	pub tooltip: str? = none
+gui.ui.Tabs	pub visible: bool = true
+gui.ui.Tabs	pub width: gui.layout.Length = layout.Length.Auto
+gui.ui.Text	pub color: gui.color.Color? = none
+gui.ui.Text	pub enabled: bool = true
+gui.ui.Text	pub height: gui.layout.Length = layout.Length.Auto
+gui.ui.Text	pub key: str? = none
+gui.ui.Text	pub label: str? = none
+gui.ui.Text	pub margin: gui.geom.Insets = geom.Insets {}
+gui.ui.Text	pub padding: gui.geom.Insets = geom.Insets {}
 gui.ui.Text	pub size: f32 = 14.0
 gui.ui.Text	pub struct Text
+gui.ui.Text	pub tooltip: str? = none
+gui.ui.Text	pub visible: bool = true
+gui.ui.Text	pub width: gui.layout.Length = layout.Length.Auto
+gui.ui.Text	pub wrap: bool = true
+gui.ui.TextArea	pub enabled: bool = true
+gui.ui.TextArea	pub height: gui.layout.Length = layout.Length.Auto
+gui.ui.TextArea	pub key: str? = none
+gui.ui.TextArea	pub label: str? = none
+gui.ui.TextArea	pub margin: gui.geom.Insets = geom.Insets {}
+gui.ui.TextArea	pub padding: gui.geom.Insets = geom.Insets {}
+gui.ui.TextArea	pub placeholder: str = ""
+gui.ui.TextArea	pub struct TextArea
+gui.ui.TextArea	pub tooltip: str? = none
+gui.ui.TextArea	pub visible: bool = true
+gui.ui.TextArea	pub width: gui.layout.Length = layout.Length.Auto
+gui.ui.TextArea	pub wrap: bool = true
+gui.ui.TextInput	pub enabled: bool = true
+gui.ui.TextInput	pub height: gui.layout.Length = layout.Length.Auto
+gui.ui.TextInput	pub key: str? = none
+gui.ui.TextInput	pub label: str? = none
+gui.ui.TextInput	pub margin: gui.geom.Insets = geom.Insets {}
+gui.ui.TextInput	pub padding: gui.geom.Insets = geom.Insets {}
+gui.ui.TextInput	pub placeholder: str = ""
+gui.ui.TextInput	pub secret: bool = false
+gui.ui.TextInput	pub struct TextInput
+gui.ui.TextInput	pub tooltip: str? = none
+gui.ui.TextInput	pub visible: bool = true
+gui.ui.TextInput	pub width: gui.layout.Length = layout.Length.Auto
+gui.ui.Toast	pub duration: std.time.Duration? = none
+gui.ui.Toast	pub enabled: bool = true
+gui.ui.Toast	pub height: gui.layout.Length = layout.Length.Auto
+gui.ui.Toast	pub key: str? = none
+gui.ui.Toast	pub label: str? = none
+gui.ui.Toast	pub margin: gui.geom.Insets = geom.Insets {}
+gui.ui.Toast	pub on_dismiss: M? = none
+gui.ui.Toast	pub padding: gui.geom.Insets = geom.Insets {}
+gui.ui.Toast	pub struct Toast<M>
+gui.ui.Toast	pub tooltip: str? = none
+gui.ui.Toast	pub visible: bool = true
+gui.ui.Toast	pub width: gui.layout.Length = layout.Length.Auto
+gui.ui.Tooltip	pub enabled: bool = true
+gui.ui.Tooltip	pub height: gui.layout.Length = layout.Length.Auto
+gui.ui.Tooltip	pub key: str? = none
+gui.ui.Tooltip	pub label: str? = none
+gui.ui.Tooltip	pub margin: gui.geom.Insets = geom.Insets {}
+gui.ui.Tooltip	pub padding: gui.geom.Insets = geom.Insets {}
+gui.ui.Tooltip	pub placement: Placement = Placement.Above
+gui.ui.Tooltip	pub struct Tooltip
+gui.ui.Tooltip	pub tooltip: str? = none
+gui.ui.Tooltip	pub visible: bool = true
+gui.ui.Tooltip	pub width: gui.layout.Length = layout.Length.Auto
+gui.ui.Tree	pub enabled: bool = true
+gui.ui.Tree	pub height: gui.layout.Length = layout.Length.Auto
+gui.ui.Tree	pub indent: f32 = 16.0
+gui.ui.Tree	pub key: str? = none
+gui.ui.Tree	pub label: str? = none
+gui.ui.Tree	pub margin: gui.geom.Insets = geom.Insets {}
+gui.ui.Tree	pub padding: gui.geom.Insets = geom.Insets {}
+gui.ui.Tree	pub struct Tree
+gui.ui.Tree	pub tooltip: str? = none
+gui.ui.Tree	pub visible: bool = true
+gui.ui.Tree	pub width: gui.layout.Length = layout.Length.Auto
+gui.ui.TreeItem	pub children: [TreeItem<M>]? = none
+gui.ui.TreeItem	pub expanded: bool = false
+gui.ui.TreeItem	pub key: str? = none
+gui.ui.TreeItem	pub label: str
+gui.ui.TreeItem	pub on_select: M? = none
+gui.ui.TreeItem	pub struct TreeItem<M>
 gui.ui.Variant	pub enum Variant
+gui.ui.Variant	variant Danger
 gui.ui.Variant	variant Ghost
+gui.ui.Variant	variant Neutral
 gui.ui.Variant	variant Primary
+gui.ui.Window	pub enabled: bool = true
+gui.ui.Window	pub height: gui.layout.Length = layout.Length.Auto
+gui.ui.Window	pub key: str? = none
+gui.ui.Window	pub label: str? = none
+gui.ui.Window	pub margin: gui.geom.Insets = geom.Insets {}
+gui.ui.Window	pub on_close: M? = none
+gui.ui.Window	pub padding: gui.geom.Insets = geom.Insets {}
+gui.ui.Window	pub struct Window<M>
+gui.ui.Window	pub tooltip: str? = none
+gui.ui.Window	pub visible: bool = true
+gui.ui.Window	pub width: gui.layout.Length = layout.Length.Auto
+gui.ui.Wrap	pub align: gui.layout.Align = layout.Align.Start
+gui.ui.Wrap	pub axis: gui.layout.Axis = layout.Axis.Horizontal
+gui.ui.Wrap	pub enabled: bool = true
+gui.ui.Wrap	pub gap: f32 = 0.0
+gui.ui.Wrap	pub height: gui.layout.Length = layout.Length.Auto
+gui.ui.Wrap	pub key: str? = none
+gui.ui.Wrap	pub label: str? = none
+gui.ui.Wrap	pub line_gap: f32 = 0.0
+gui.ui.Wrap	pub margin: gui.geom.Insets = geom.Insets {}
+gui.ui.Wrap	pub padding: gui.geom.Insets = geom.Insets {}
+gui.ui.Wrap	pub struct Wrap
+gui.ui.Wrap	pub tooltip: str? = none
+gui.ui.Wrap	pub visible: bool = true
+gui.ui.Wrap	pub width: gui.layout.Length = layout.Length.Auto
+gui.ui.animate	pub fn animate<M>(child: Node<M>, transition: motion.Motion, props: Animate = Animate {}) -> Node<M>
+gui.ui.badge	pub fn badge<M>(content: str, props: Badge = Badge {}) -> Node<M>
 gui.ui.button	pub fn button<M>(label: str, on_press: M, props: Button = Button {}) -> Node<M>
+gui.ui.canvas	pub fn canvas<M>(scene: gfx.Scene, on_pointer: fn(event.PointerEvent) -> M?, props: Canvas = Canvas {}) -> Node<M>
+gui.ui.card	pub fn card<M>(child: Node<M>, props: Card = Card {}) -> Node<M>
+gui.ui.checkbox	pub fn checkbox<M>(label: str, checked: bool, on_change: fn(bool) -> M, props: Checkbox = Checkbox {}) -> Node<M>
 gui.ui.column	pub fn column<M>(children: [Node<M>], props: Column = Column {}) -> Node<M>
+gui.ui.combo_box	pub fn combo_box<M>(options: [str], value: str, on_change: fn(str) -> M, props: ComboBox = ComboBox {}) -> Node<M>
+gui.ui.container	pub fn container<M>(child: Node<M>, props: Container = Container {}) -> Node<M>
+gui.ui.context_menu	pub fn context_menu<M>(child: Node<M>, items: [MenuItem<M>], props: ContextMenu = ContextMenu {}) -> Node<M>
+gui.ui.dialog	pub fn dialog<M>(content: Node<M>, props: Dialog<M> = Dialog<M> {}) -> Node<M>
+gui.ui.divider	pub fn divider<M>(props: Divider = Divider {}) -> Node<M>
+gui.ui.drag_source	pub fn drag_source<M>(child: Node<M>, data: DragData, props: DragSource = DragSource {}) -> Node<M>
+gui.ui.drop_target	pub fn drop_target<M>(child: Node<M>, on_drop: fn(DragData) -> M?, props: DropTarget = DropTarget {}) -> Node<M>
+gui.ui.focus_scope	pub fn focus_scope<M>(child: Node<M>, props: FocusScope = FocusScope {}) -> Node<M>
+gui.ui.grid	pub fn grid<M>(children: [Node<M>], columns: [layout.Track], props: Grid = Grid {}) -> Node<M>
+gui.ui.icon	pub fn icon<M>(name: str, props: Icon = Icon {}) -> Node<M>
+gui.ui.icon_button	pub fn icon_button<M>(icon: str, on_press: M, props: IconButton = IconButton {}) -> Node<M>
+gui.ui.image	pub fn image<M>(source: img.Image, props: Image = Image {}) -> Node<M>
+gui.ui.keymap	pub fn keymap<M>(child: Node<M>, bindings: [KeyBinding<M>], props: Keymap = Keymap {}) -> Node<M>
+gui.ui.list	pub fn list<M>(item_count: i64, render_item: fn(i64) -> Node<M>, props: List = List {}) -> Node<M>
+gui.ui.menu_bar	pub fn menu_bar<M>(items: [MenuItem<M>], props: MenuBar = MenuBar {}) -> Node<M>
+gui.ui.number_input	pub fn number_input<M>(value: f32, on_change: fn(f32) -> M, props: NumberInput = NumberInput {}) -> Node<M>
+gui.ui.popover	pub fn popover<M>(anchor: Node<M>, content: Node<M>, props: Popover<M> = Popover<M> {}) -> Node<M>
+gui.ui.progress	pub fn progress<M>(fraction: f32, props: Progress = Progress {}) -> Node<M>
+gui.ui.radio	pub fn radio<M>(label: str, selected: bool, on_select: M, props: Radio = Radio {}) -> Node<M>
+gui.ui.rich_text	pub fn rich_text<M>(spans: [text_model.Span], props: RichText = RichText {}) -> Node<M>
 gui.ui.row	pub fn row<M>(children: [Node<M>], props: Row = Row {}) -> Node<M>
+gui.ui.scroll	pub fn scroll<M>(child: Node<M>, props: Scroll = Scroll {}) -> Node<M>
+gui.ui.select	pub fn select<M>(options: [str], selected: i64?, on_select: fn(i64) -> M, props: Select = Select {}) -> Node<M>
+gui.ui.slider	pub fn slider<M>(value: f32, on_change: fn(f32) -> M, props: Slider = Slider {}) -> Node<M>
+gui.ui.spacer	pub fn spacer<M>(props: Spacer = Spacer {}) -> Node<M>
+gui.ui.spinner	pub fn spinner<M>(props: Spinner = Spinner {}) -> Node<M>
+gui.ui.split	pub fn split<M>(first: Node<M>, second: Node<M>, props: Split<M> = Split<M> {}) -> Node<M>
+gui.ui.stack	pub fn stack<M>(children: [Node<M>], props: Stack = Stack {}) -> Node<M>
+gui.ui.switch	pub fn switch<M>(label: str, checked: bool, on_change: fn(bool) -> M, props: Switch = Switch {}) -> Node<M>
+gui.ui.table	pub fn table<M>(columns: [TableColumn], row_count: i64, render_cell: fn(i64, i64) -> Node<M>, props: Table<M> = Table<M> {}) -> Node<M>
+gui.ui.tabs	pub fn tabs<M>(tabs: [Tab<M>], active: i64, on_select: fn(i64) -> M, props: Tabs = Tabs {}) -> Node<M>
 gui.ui.text	pub fn text<M>(content: str, props: Text = Text {}) -> Node<M>
+gui.ui.text_area	pub fn text_area<M>(value: str, on_change: fn(str) -> M, props: TextArea = TextArea {}) -> Node<M>
+gui.ui.text_input	pub fn text_input<M>(value: str, on_change: fn(str) -> M, props: TextInput = TextInput {}) -> Node<M>
+gui.ui.toast	pub fn toast<M>(content: str, props: Toast<M> = Toast<M> {}) -> Node<M>
+gui.ui.tooltip	pub fn tooltip<M>(child: Node<M>, content: str, props: Tooltip = Tooltip {}) -> Node<M>
+gui.ui.tree	pub fn tree<M>(items: [TreeItem<M>], props: Tree = Tree {}) -> Node<M>
+gui.ui.window	pub fn window<M>(child: Node<M>, options: win.WindowOptions, props: Window<M> = Window<M> {}) -> Node<M>
+gui.ui.wrap	pub fn wrap<M>(children: [Node<M>], props: Wrap = Wrap {}) -> Node<M>
+gui.version	pub fn version() -> str
+gui.window.Cursor	pub enum Cursor
+gui.window.Cursor	variant Crosshair
+gui.window.Cursor	variant Default
+gui.window.Cursor	variant Hidden
+gui.window.Cursor	variant Move
+gui.window.Cursor	variant NotAllowed
+gui.window.Cursor	variant Pointer
+gui.window.Cursor	variant ResizeDiagonalDown
+gui.window.Cursor	variant ResizeDiagonalUp
+gui.window.Cursor	variant ResizeHorizontal
+gui.window.Cursor	variant ResizeVertical
+gui.window.Cursor	variant Text
+gui.window.Cursor	variant Wait
+gui.window.Monitor	pub bounds: gui.geom.Rect
+gui.window.Monitor	pub name: str
+gui.window.Monitor	pub primary: bool
+gui.window.Monitor	pub scale: f32
+gui.window.Monitor	pub struct Monitor
+gui.window.Monitor	pub work_area: gui.geom.Rect
+gui.window.WindowId	pub struct WindowId
+gui.window.WindowOptions	pub decorations: bool = true
+gui.window.WindowOptions	pub fullscreen: bool = false
 gui.window.WindowOptions	pub height: f32 = 600.0
+gui.window.WindowOptions	pub max_size: gui.geom.Size? = none
+gui.window.WindowOptions	pub min_size: gui.geom.Size? = none
+gui.window.WindowOptions	pub resizable: bool = true
 gui.window.WindowOptions	pub struct WindowOptions
 gui.window.WindowOptions	pub title: str = "Avocet"
+gui.window.WindowOptions	pub visible: bool = true
 gui.window.WindowOptions	pub width: f32 = 800.0
+gui.window.close	pub fn close(id: WindowId) -> Result<(), error.GuiError>
+gui.window.is_focused	pub fn is_focused(id: WindowId) -> Result<bool, error.GuiError>
+gui.window.monitors	pub fn monitors() -> Result<[Monitor], error.GuiError>
+gui.window.open	pub fn open(options: WindowOptions) -> Result<WindowId, error.GuiError>
+gui.window.scale_factor	pub fn scale_factor(id: WindowId) -> Result<f32, error.GuiError>
+gui.window.set_cursor	pub fn set_cursor(id: WindowId, cursor: Cursor) -> Result<(), error.GuiError>
+gui.window.set_fullscreen	pub fn set_fullscreen(id: WindowId, enabled: bool) -> Result<(), error.GuiError>
+gui.window.set_ime_area	pub fn set_ime_area(id: WindowId, rect: geom.Rect) -> Result<(), error.GuiError>
+gui.window.set_minimized	pub fn set_minimized(id: WindowId, enabled: bool) -> Result<(), error.GuiError>
+gui.window.set_position	pub fn set_position(id: WindowId, position: geom.Point) -> Result<(), error.GuiError>
+gui.window.set_size	pub fn set_size(id: WindowId, size: geom.Size) -> Result<(), error.GuiError>
+gui.window.set_title	pub fn set_title(id: WindowId, title: str) -> Result<(), error.GuiError>
+gui.window.set_visible	pub fn set_visible(id: WindowId, visible: bool) -> Result<(), error.GuiError>

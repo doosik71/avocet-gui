@@ -1,0 +1,631 @@
+use error
+use geom
+use native_status
+use std.time
+use window
+use c "avogui.h" as native
+
+/// Modifier keys held when an input event was generated.
+pub struct Modifiers {
+    pub shift: bool = false
+    pub control: bool = false
+    pub alt: bool = false
+    pub super: bool = false
+}
+
+/// A keyboard key independent of composed text. Leave a fallback branch when matching.
+pub enum Key {
+    A
+    B
+    C
+    D
+    E
+    F
+    G
+    H
+    I
+    J
+    K
+    L
+    M
+    N
+    O
+    P
+    Q
+    R
+    S
+    T
+    U
+    V
+    W
+    X
+    Y
+    Z
+    Digit0
+    Digit1
+    Digit2
+    Digit3
+    Digit4
+    Digit5
+    Digit6
+    Digit7
+    Digit8
+    Digit9
+    F1
+    F2
+    F3
+    F4
+    F5
+    F6
+    F7
+    F8
+    F9
+    F10
+    F11
+    F12
+    F13
+    F14
+    F15
+    F16
+    F17
+    F18
+    F19
+    F20
+    F21
+    F22
+    F23
+    F24
+    ArrowUp
+    ArrowDown
+    ArrowLeft
+    ArrowRight
+    Home
+    End
+    PageUp
+    PageDown
+    Backspace
+    Delete
+    Insert
+    Tab
+    Enter
+    Escape
+    Space
+    Minus
+    Equal
+    LeftBracket
+    RightBracket
+    Backslash
+    Semicolon
+    Quote
+    Comma
+    Period
+    Slash
+    Backtick
+    Shift
+    Control
+    Alt
+    Super
+    CapsLock
+    NumLock
+    ScrollLock
+    PrintScreen
+    Pause
+    Unknown(i64)
+}
+
+/// A key press, key repeat, or key release.
+pub enum KeyAction {
+    Down
+    Repeat
+    Up
+}
+
+/// Keyboard input for a window.
+pub struct KeyEvent {
+    pub window: window.WindowId
+    pub key: Key
+    pub action: KeyAction
+    pub modifiers: Modifiers
+}
+
+/// The kind of device associated with a pointer.
+pub enum PointerDevice {
+    Mouse
+    Touch
+    Pen
+}
+
+/// A pointer transition within a window.
+pub enum PointerAction {
+    Enter
+    Move
+    Down
+    Up
+    Leave
+    Cancel
+}
+
+/// The pointer button that changed, when a button transition occurred.
+pub enum PointerButton {
+    Primary
+    Secondary
+    Middle
+    Back
+    Forward
+    Other(i64)
+}
+
+/// Pointer input in window-local logical pixels. A pointer ID remains stable during its sequence.
+pub struct PointerEvent {
+    pub window: window.WindowId
+    pub id: i64
+    pub device: PointerDevice
+    pub action: PointerAction
+    pub position: geom.Point
+    pub button: PointerButton? = none
+    pub modifiers: Modifiers = Modifiers {}
+    pub pressure: f32? = none
+}
+
+/// Scroll input with deltas in logical pixels.
+pub struct ScrollEvent {
+    pub window: window.WindowId
+    pub position: geom.Point
+    pub delta: geom.Point
+    pub modifiers: Modifiers = Modifiers {}
+}
+
+/// Gesture deltas around a position in logical pixels. Rotation is in radians.
+pub struct GestureEvent {
+    pub window: window.WindowId
+    pub position: geom.Point
+    pub scale: f32 = 1.0
+    pub rotation: f32 = 0.0
+}
+
+/// A half-open UTF-8 byte range whose offsets fall on character boundaries.
+pub struct TextRange {
+    pub start: i64
+    pub end: i64
+}
+
+/// A change to an input method's uncommitted text or its selection.
+pub struct Composition {
+    pub window: window.WindowId
+    pub text: str
+    pub selection: TextRange? = none
+}
+
+/// Committed text for a window.
+pub struct TextEvent {
+    pub window: window.WindowId
+    pub text: str
+}
+
+/// Input method composition events. Use the commit event to apply composed text once.
+pub enum ImeEvent {
+    Start(window.WindowId)
+    Update(Composition)
+    Commit(TextEvent)
+    Cancel(window.WindowId)
+}
+
+/// Window state changes, with dimensions in logical pixels.
+pub enum WindowEvent {
+    Opened(window.WindowId)
+    CloseRequested(window.WindowId)
+    Closed(window.WindowId)
+    Focused(window.WindowId)
+    Unfocused(window.WindowId)
+    RedrawRequested(window.WindowId)
+    Resized { window: window.WindowId, size: geom.Size }
+    Moved { window: window.WindowId, position: geom.Point }
+    ScaleChanged { window: window.WindowId, scale: f32 }
+}
+
+/// Paths dropped from the operating system at a position in logical pixels.
+pub struct FilesDropped {
+    pub window: window.WindowId
+    pub position: geom.Point
+    pub paths: [str]
+}
+
+/// An application event from the host. Leave a fallback branch when matching.
+pub enum Event {
+    Window(WindowEvent)
+    Pointer(PointerEvent)
+    Scroll(ScrollEvent)
+    Gesture(GestureEvent)
+    Key(KeyEvent)
+    TextInput(TextEvent)
+    Ime(ImeEvent)
+    FilesDropped(FilesDropped)
+    ThemeChanged
+}
+
+/// The next state of an event loop. Exit returns the state to the caller.
+pub enum RunControl<S> {
+    Continue(S)
+    Exit(S)
+}
+
+/// Application state that handles the next queued event.
+pub trait Handler {
+    fn handle(self, current: Event) -> Result<RunControl<Self>, error.GuiError>
+}
+
+/// Dispatches events on the main thread until the handler exits or an error occurs.
+/// The handler receives the state by value. Calling run, poll or wait within a handler returns an error.
+pub fn run<S: Handler>(handler: S) -> Result<S, error.GuiError> {
+    native_status.checked(ffi {
+        native.ag_begin_event_run()
+    }, "start event loop")?
+    defer ffi {
+        native.ag_end_event_run()
+    }
+
+    let mut state = handler
+    while true {
+        match decode_event(ffi {
+            native.ag_run_next_event()
+        })? {
+            Some(current) => {
+                match state.handle(current)? {
+                    RunControl.Continue(next) => {
+                        state = next
+                    }
+                    RunControl.Exit(final_state) => {
+                        return Ok(final_state)
+                    }
+                }
+            }
+            none => {}
+        }
+    }
+    return Ok(state)
+}
+
+/// Receives the next queued event, or none when the queue is empty.
+pub fn poll() -> Result<Event?, error.GuiError> {
+    return next_event(0)
+}
+
+/// Waits for an event or returns none at the deadline. Missing timeout waits indefinitely.
+pub fn wait(timeout: time.Duration? = none) -> Result<Event?, error.GuiError> {
+    let duration = timeout ?? return next_event(-1)
+    let nanos = duration.as_nanos()
+    if nanos <= 0 {
+        return next_event(0)
+    }
+    return next_event((nanos - 1) / 1000000 + 1)
+}
+
+fn key(code: i32, raw: i32) -> Key {
+    return match code {
+        1 => Key.A
+        2 => Key.B
+        3 => Key.C
+        4 => Key.D
+        5 => Key.E
+        6 => Key.F
+        7 => Key.G
+        8 => Key.H
+        9 => Key.I
+        10 => Key.J
+        11 => Key.K
+        12 => Key.L
+        13 => Key.M
+        14 => Key.N
+        15 => Key.O
+        16 => Key.P
+        17 => Key.Q
+        18 => Key.R
+        19 => Key.S
+        20 => Key.T
+        21 => Key.U
+        22 => Key.V
+        23 => Key.W
+        24 => Key.X
+        25 => Key.Y
+        26 => Key.Z
+        27 => Key.Digit0
+        28 => Key.Digit1
+        29 => Key.Digit2
+        30 => Key.Digit3
+        31 => Key.Digit4
+        32 => Key.Digit5
+        33 => Key.Digit6
+        34 => Key.Digit7
+        35 => Key.Digit8
+        36 => Key.Digit9
+        37 => Key.F1
+        38 => Key.F2
+        39 => Key.F3
+        40 => Key.F4
+        41 => Key.F5
+        42 => Key.F6
+        43 => Key.F7
+        44 => Key.F8
+        45 => Key.F9
+        46 => Key.F10
+        47 => Key.F11
+        48 => Key.F12
+        49 => Key.F13
+        50 => Key.F14
+        51 => Key.F15
+        52 => Key.F16
+        53 => Key.F17
+        54 => Key.F18
+        55 => Key.F19
+        56 => Key.F20
+        57 => Key.F21
+        58 => Key.F22
+        59 => Key.F23
+        60 => Key.F24
+        61 => Key.ArrowUp
+        62 => Key.ArrowDown
+        63 => Key.ArrowLeft
+        64 => Key.ArrowRight
+        65 => Key.Home
+        66 => Key.End
+        67 => Key.PageUp
+        68 => Key.PageDown
+        69 => Key.Backspace
+        70 => Key.Delete
+        71 => Key.Insert
+        72 => Key.Tab
+        73 => Key.Enter
+        74 => Key.Escape
+        75 => Key.Space
+        76 => Key.Minus
+        77 => Key.Equal
+        78 => Key.LeftBracket
+        79 => Key.RightBracket
+        80 => Key.Backslash
+        81 => Key.Semicolon
+        82 => Key.Quote
+        83 => Key.Comma
+        84 => Key.Period
+        85 => Key.Slash
+        86 => Key.Backtick
+        87 => Key.Shift
+        88 => Key.Control
+        89 => Key.Alt
+        90 => Key.Super
+        91 => Key.CapsLock
+        92 => Key.NumLock
+        93 => Key.ScrollLock
+        94 => Key.PrintScreen
+        95 => Key.Pause
+        _ => Key.Unknown(i64(raw))
+    }
+}
+
+/// Compares logical keys, including the raw code for unknown keys.
+pub fn same_key(left: Key, right: Key) -> bool {
+    match (left, right) {
+        (Key.Unknown(a), Key.Unknown(b)) => return a == b
+        _ => return key_number(left) == key_number(right)
+    }
+}
+
+fn key_number(input: Key) -> i64 {
+    return match input {
+        Key.A => 1
+        Key.B => 2
+        Key.C => 3
+        Key.D => 4
+        Key.E => 5
+        Key.F => 6
+        Key.G => 7
+        Key.H => 8
+        Key.I => 9
+        Key.J => 10
+        Key.K => 11
+        Key.L => 12
+        Key.M => 13
+        Key.N => 14
+        Key.O => 15
+        Key.P => 16
+        Key.Q => 17
+        Key.R => 18
+        Key.S => 19
+        Key.T => 20
+        Key.U => 21
+        Key.V => 22
+        Key.W => 23
+        Key.X => 24
+        Key.Y => 25
+        Key.Z => 26
+        Key.Digit0 => 27
+        Key.Digit1 => 28
+        Key.Digit2 => 29
+        Key.Digit3 => 30
+        Key.Digit4 => 31
+        Key.Digit5 => 32
+        Key.Digit6 => 33
+        Key.Digit7 => 34
+        Key.Digit8 => 35
+        Key.Digit9 => 36
+        Key.F1 => 37
+        Key.F2 => 38
+        Key.F3 => 39
+        Key.F4 => 40
+        Key.F5 => 41
+        Key.F6 => 42
+        Key.F7 => 43
+        Key.F8 => 44
+        Key.F9 => 45
+        Key.F10 => 46
+        Key.F11 => 47
+        Key.F12 => 48
+        Key.F13 => 49
+        Key.F14 => 50
+        Key.F15 => 51
+        Key.F16 => 52
+        Key.F17 => 53
+        Key.F18 => 54
+        Key.F19 => 55
+        Key.F20 => 56
+        Key.F21 => 57
+        Key.F22 => 58
+        Key.F23 => 59
+        Key.F24 => 60
+        Key.ArrowUp => 61
+        Key.ArrowDown => 62
+        Key.ArrowLeft => 63
+        Key.ArrowRight => 64
+        Key.Home => 65
+        Key.End => 66
+        Key.PageUp => 67
+        Key.PageDown => 68
+        Key.Backspace => 69
+        Key.Delete => 70
+        Key.Insert => 71
+        Key.Tab => 72
+        Key.Enter => 73
+        Key.Escape => 74
+        Key.Space => 75
+        Key.Minus => 76
+        Key.Equal => 77
+        Key.LeftBracket => 78
+        Key.RightBracket => 79
+        Key.Backslash => 80
+        Key.Semicolon => 81
+        Key.Quote => 82
+        Key.Comma => 83
+        Key.Period => 84
+        Key.Slash => 85
+        Key.Backtick => 86
+        Key.Shift => 87
+        Key.Control => 88
+        Key.Alt => 89
+        Key.Super => 90
+        Key.CapsLock => 91
+        Key.NumLock => 92
+        Key.ScrollLock => 93
+        Key.PrintScreen => 94
+        Key.Pause => 95
+        Key.Unknown(_) => 0
+    }
+}
+
+fn button(code: i32) -> PointerButton? {
+    return match code {
+        0 => none
+        1 => Some(PointerButton.Primary)
+        2 => Some(PointerButton.Secondary)
+        3 => Some(PointerButton.Middle)
+        4 => Some(PointerButton.Back)
+        5 => Some(PointerButton.Forward)
+        _ => Some(PointerButton.Other(i64(code)))
+    }
+}
+
+fn pointer_action(code: i32) -> PointerAction {
+    return match code {
+        0 => PointerAction.Enter
+        1 => PointerAction.Move
+        2 => PointerAction.Down
+        3 => PointerAction.Up
+        4 => PointerAction.Leave
+        _ => PointerAction.Cancel
+    }
+}
+
+fn key_action(code: i32) -> KeyAction {
+    return match code {
+        0 => KeyAction.Down
+        1 => KeyAction.Repeat
+        _ => KeyAction.Up
+    }
+}
+
+fn next_event(timeout: i64) -> Result<Event?, error.GuiError> {
+    return decode_event(ffi {
+        native.ag_next_event(timeout)
+    })
+}
+
+fn payload_text(offset: i64) -> str? {
+    let raw = ffi {
+        native.ag_event_data(offset)
+    } ?? return none
+    return Some(ffi.c_str_view(raw).to_owned())
+}
+
+fn dropped_paths(count: i32) -> [str] {
+    let mut paths: [str] = []
+    let mut offset = 0
+    while paths.len < i64(count) {
+        let path = payload_text(offset) ?? return paths
+        paths.push(path)
+        offset += path.len + 1
+    }
+    return paths
+}
+
+fn decode_event(item: native.ag_event) -> Result<Event?, error.GuiError> {
+    if item.kind < 0 {
+        return Err(native_status.failure(item.kind, "receive event"))
+    }
+    if item.kind == 0 {
+        return Ok(none)
+    }
+    let id = window.WindowId { value: item.window }
+    let position = geom.Point { x: item.x, y: item.y }
+    let modifiers = Modifiers { shift: item.modifiers / native.AG_SHIFT % 2 != 0, control: item.modifiers / native.AG_CONTROL % 2 != 0, alt: item.modifiers / native.AG_ALT % 2 != 0, super: item.modifiers / native.AG_SUPER % 2 != 0 }
+    let decoded: Event = match item.kind {
+        1 => Event.Window(WindowEvent.Opened(id))
+        2 => Event.Window(WindowEvent.CloseRequested(id))
+        3 => Event.Window(WindowEvent.Closed(id))
+        4 => Event.Window(WindowEvent.Focused(id))
+        5 => Event.Window(WindowEvent.Unfocused(id))
+        6 => Event.Window(WindowEvent.RedrawRequested(id))
+        7 => Event.Window(WindowEvent.Resized { window: id, size: geom.Size { w: item.x, h: item.y } })
+        8 => Event.Window(WindowEvent.Moved { window: id, position: position })
+        9 => Event.Window(WindowEvent.ScaleChanged { window: id, scale: item.x })
+        10 => {
+            let device = match i64(item.dy) {
+                1 => PointerDevice.Touch
+                2 => PointerDevice.Pen
+                _ => PointerDevice.Mouse
+            }
+            let pressure = if item.dy != 0.0 and item.dx >= 0.0 {
+                Some(item.dx)
+            } else {
+                none
+            }
+            Event.Pointer(PointerEvent { window: id, id: i64(item.raw_key), device: device, action: pointer_action(item.action), position: position, button: button(item.code), modifiers: modifiers, pressure: pressure })
+        }
+        11 => Event.Scroll(ScrollEvent { window: id, position: position, delta: geom.Point { x: item.dx, y: item.dy }, modifiers: modifiers })
+        12 => Event.Key(KeyEvent { window: id, key: key(item.code, item.raw_key), action: key_action(item.action), modifiers: modifiers })
+        13 => Event.ThemeChanged
+        14 => Event.TextInput(TextEvent { window: id, text: payload_text(0) ?? "" })
+        15 => Event.Ime(ImeEvent.Start(id))
+        16 => {
+            let selection = if item.action >= 0 and item.code >= 0 {
+                Some(TextRange { start: i64(item.action), end: i64(item.code) })
+            } else {
+                none
+            }
+            Event.Ime(ImeEvent.Update(Composition { window: id, text: payload_text(0) ?? "", selection: selection }))
+        }
+        17 => Event.Ime(ImeEvent.Commit(TextEvent { window: id, text: payload_text(0) ?? "" }))
+        18 => Event.Ime(ImeEvent.Cancel(id))
+        19 => Event.FilesDropped(FilesDropped { window: id, position: position, paths: dropped_paths(item.code) })
+        20 => Event.Gesture(GestureEvent { window: id, position: position, scale: item.dx, rotation: item.dy })
+        _ => {
+            return Err(native_status.failure(native.AG_IO, "decode event"))
+        }
+    }
+    return Ok(Some(decoded))
+}
+
+test "same_key distinguishes named keys and unknown raw codes" {
+    assert same_key(Key.L, Key.L)
+    assert not same_key(Key.L, Key.K)
+    assert same_key(Key.Unknown(42), Key.Unknown(42))
+    assert not same_key(Key.Unknown(42), Key.Unknown(43))
+    assert not same_key(Key.Unknown(0), Key.A)
+}

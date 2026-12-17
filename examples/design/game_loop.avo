@@ -1,0 +1,58 @@
+use gui.color
+use gui.event
+use gui.geom
+use gui.gfx
+use gui.window
+use std.time
+
+pub fn main() -> i32 {
+    let options = window.WindowOptions { title: "Game loop", width: 640.0, height: 360.0 }
+    let id = match window.open(options) {
+        Ok(id) => id
+        Err(e) => {
+            std.io.eprintln(e.message)
+            return 1
+        }
+    }
+    let mut running = true
+    let mut x: f32 = 0.0
+    while running {
+        match event.wait(Some(time.ms(16))) {
+            Ok(Some(event.Event.Window(event.WindowEvent.CloseRequested(_)))) => {
+                running = false
+            }
+            Ok(Some(event.Event.Key(key))) => {
+                match key.key {
+                    event.Key.Escape => {
+                        running = false
+                    }
+                    _ => {}
+                }
+            }
+            Ok(_) => {}
+            Err(e) => {
+                std.io.eprintln(e.message)
+                return 1
+            }
+        }
+        if running {
+            let mut frame = gfx.scene()
+            gfx.fill_rect(frame, geom.Rect { x: x, y: 140.0, w: 32.0, h: 32.0 }, gfx.Paint.Solid(color.rgb(0.1, 0.4, 0.9)))
+            match gfx.present(id, frame) {
+                Ok(_) => {}
+                Err(e) => {
+                    std.io.eprintln(e.message)
+                    return 1
+                }
+            }
+            x += 2.0
+            if x > 608.0 {
+                x = 0.0
+            }
+        }
+    }
+    return match window.close(id) {
+        Ok(_) => 0
+        Err(_) => 1
+    }
+}

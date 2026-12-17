@@ -3,6 +3,18 @@ name = "gui"
 version = "0.0.1"
 edition = "2026"
 entry = "src/lib.avo"
-exports = ["cmd", "layout", "ui", "window"]
+exports = ["anim", "clipboard", "cmd", "color", "dialog", "editor", "error", "event", "geom", "gfx", "image", "layout", "style", "testing", "text", "ui", "window"]
 
 [dependencies]
+
+[native]
+include-dirs = ["native/include"]
+libs = ["avogui"]
+
+[native.windows]
+lib-dirs = ["native/build/windows/lib"]
+runtime-files = ["native/build/windows/lib/avogui.dll"]
+
+[native.linux]
+lib-dirs = ["native/build/linux/lib"]
+runtime-files = ["native/build/linux/lib/libavogui.so"]

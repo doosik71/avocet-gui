@@ -1,0 +1,75 @@
+use error
+use image
+use native_status
+use c "avogui.h" as native
+
+/// Reads clipboard text, returning none when text is absent.
+pub fn read_text() -> Result<str?, error.GuiError> {
+    let status = ffi {
+        native.ag_clipboard_read_text()
+    }
+    if status < 0 {
+        return Err(native_status.failure(status, "read clipboard text"))
+    }
+    if status == 0 {
+        return Ok(none)
+    }
+    defer ffi {
+        native.ag_clipboard_release()
+    }
+    let text = ffi {
+        native.ag_clipboard_text()
+    } ?? return Ok(none)
+    return Ok(Some(ffi.c_str_view(text).to_owned()))
+}
+
+/// Replaces the clipboard contents with text.
+pub fn write_text(content: str) -> Result<(), error.GuiError> {
+    if content.contains("\0") {
+        return Err(native_status.failure(native.AG_INVALID, "write clipboard text"))
+    }
+    let text = content.replace("\r\n", "\n").replace("\r", "\n")
+    return native_status.checked(ffi {
+        native.ag_clipboard_write_text(text.as_c_str())
+    }, "write clipboard text")
+}
+
+/// Reads a clipboard image, returning none when an image is absent.
+pub fn read_image() -> Result<image.Image?, error.GuiError> {
+    let mut width = 0
+    let mut height = 0
+    let status = ffi {
+        native.ag_clipboard_read_image(ffi.addr_of(width), ffi.addr_of(height))
+    }
+    if status < 0 {
+        return Err(native_status.failure(status, "read clipboard image"))
+    }
+    if status == 0 {
+        return Ok(none)
+    }
+    defer ffi {
+        native.ag_clipboard_release()
+    }
+    if width <= 0 or height <= 0 or width > 32767 or height > 32767 or width * height > 67108864 {
+        return Err(native_status.failure(native.AG_INVALID, "read clipboard image"))
+    }
+    let length = width * height * 4
+    let mut pixels: [u8] = []
+    while pixels.len < length {
+        pixels.push(0)
+    }
+    native_status.checked(ffi {
+        native.ag_clipboard_image(pixels, length)
+    }, "read clipboard image")?
+    return Ok(Some(image.from_rgba(width, height, pixels)?))
+}
+
+/// Replaces the clipboard contents with an image.
+pub fn write_image(content: image.Image) -> Result<(), error.GuiError> {
+    let pixels = image.rgba(content)
+    let width = image.width(content)
+    let height = image.height(content)
+    return native_status.checked(ffi {
+        native.ag_clipboard_write_image(width, height, pixels, pixels.len)
+    }, "write clipboard image")
+}

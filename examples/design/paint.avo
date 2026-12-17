@@ -1,0 +1,62 @@
+use gui
+use gui.cmd
+use gui.color
+use gui.event
+use gui.geom
+use gui.gfx
+use gui.layout
+use gui.ui
+use gui.window
+
+struct Drawing {
+    points: [geom.Point]
+    drawing: bool = false
+}
+
+enum Msg {
+    Pointer(event.PointerEvent)
+    Clear
+}
+
+fn update(state: Drawing, msg: Msg) -> (Drawing, cmd.Cmd<Msg>) {
+    let mut next = state
+    match msg {
+        Msg.Pointer(pointer) => {
+            match pointer.action {
+                event.PointerAction.Down => {
+                    next.drawing = true
+                    next.points.push(pointer.position)
+                }
+                event.PointerAction.Move => {
+                    if next.drawing {
+                        next.points.push(pointer.position)
+                    }
+                }
+                _ => {
+                    next.drawing = false
+                }
+            }
+        }
+        Msg.Clear => {
+            next.points = []
+        }
+    }
+    return (next, cmd.empty<Msg>())
+}
+
+fn view(state: Drawing) -> ui.Node<Msg> {
+    let mut scene = gfx.scene()
+    let ink = gfx.Paint.Solid(color.hex(2105520))
+    for point in state.points {
+        gfx.fill_rounded_rect(scene, geom.Rect { x: point.x, y: point.y, w: 4.0, h: 4.0 }, 2.0, ink)
+    }
+    return ui.column<Msg>([ui.button<Msg>("Clear", Msg.Clear, ui.Button {}), ui.canvas<Msg>(scene, |pointer| Some(Msg.Pointer(pointer)), ui.Canvas { height: layout.Length.Fill(1.0) })], ui.Column { gap: 8.0, height: layout.Length.Fill(1.0) })
+}
+
+pub fn main() -> i32 {
+    let app = gui.App<Drawing, Msg> { state: Drawing { points: [] }, update: update, view: view, window: window.WindowOptions { title: "Drawing" } }
+    return match gui.run<Drawing, Msg>(app) {
+        Ok(_) => 0
+        Err(_) => 1
+    }
+}

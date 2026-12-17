@@ -1,0 +1,298 @@
+use gui.color
+use gui.error
+use gui.event
+use gui.geom
+use gui.gfx
+use gui.window
+use std.time
+
+fn error_kind_name(kind: error.ErrorKind) -> str {
+    return match kind {
+        error.ErrorKind.Unsupported => "Unsupported"
+        error.ErrorKind.InvalidArgument => "InvalidArgument"
+        error.ErrorKind.WindowClosed => "WindowClosed"
+        error.ErrorKind.Unavailable => "Unavailable"
+        error.ErrorKind.PermissionDenied => "PermissionDenied"
+        error.ErrorKind.Io => "Io"
+        error.ErrorKind.Decode => "Decode"
+        error.ErrorKind.Render => "Render"
+        error.ErrorKind.Other => "Other"
+        _ => "Unknown"
+    }
+}
+
+fn draw_status(id: window.WindowId, width: f32, height: f32, focused: bool, fullscreen: bool) -> bool {
+    let mut frame = gfx.scene()
+    let bg = if not focused {
+        color.rgb(0.22, 0.22, 0.25)
+    } else if fullscreen {
+        color.rgb(0.24, 0.16, 0.44)
+    } else {
+        color.rgb(0.10, 0.36, 0.38)
+    }
+    gfx.fill_rect(frame, geom.Rect { x: 0.0, y: 0.0, w: width, h: height }, gfx.Paint.Solid(bg))
+
+    let accent = if fullscreen {
+        color.rgb(0.95, 0.72, 0.24)
+    } else if focused {
+        color.rgb(0.32, 0.85, 0.72)
+    } else {
+        color.rgb(0.50, 0.50, 0.55)
+    }
+    gfx.fill_rect(frame, geom.Rect { x: 0.0, y: 0.0, w: width, h: 12.0 }, gfx.Paint.Solid(accent))
+
+    match gfx.present(id, frame) {
+        Ok(_) => {
+            return true
+        }
+        Err(e) => {
+            std.io.eprintln("present error: {e.message}")
+            return false
+        }
+    }
+}
+
+fn hide_temporarily(id: window.WindowId) -> bool {
+    println("set_visible(false) -> hiding for 1.5s...")
+    match window.set_visible(id, false) {
+        Ok(_) => {}
+        Err(e) => {
+            println("  error ({error_kind_name(e.kind)}): {e.message}")
+            return true
+        }
+    }
+
+    let started = time.now()
+    while started.elapsed().as_millis() < 1500 {
+        match event.wait(Some(time.ms(50))) {
+            Ok(Some(event.Event.Window(event.WindowEvent.CloseRequested(_)))) => {
+                return false
+            }
+            Ok(_) => {}
+            Err(e) => {
+                std.io.eprintln("event error while hidden: {e.message}")
+                return false
+            }
+        }
+    }
+
+    match window.set_visible(id, true) {
+        Ok(_) => {
+            println("set_visible(true) -> window restored")
+        }
+        Err(e) => {
+            println("  restore error ({error_kind_name(e.kind)}): {e.message}")
+        }
+    }
+    return true
+}
+
+pub fn main() -> i32 {
+    let options = window.WindowOptions { title: "M2 Window Controls", width: 560.0, height: 360.0, min_size: Some(geom.Size { w: 320.0, h: 200.0 }), max_size: Some(geom.Size { w: 1280.0, h: 900.0 }) }
+    let opened = window.open(options)
+    let id = match opened {
+        Ok(id) => id
+        Err(e) => {
+            std.io.eprintln("open error ({error_kind_name(e.kind)}): {e.message}")
+            return 1
+        }
+    }
+
+    let mut width: f32 = options.width
+    let mut height: f32 = options.height
+    let mut focused = match window.is_focused(id) {
+        Ok(value) => value
+        Err(_) => true
+    }
+    let mut fullscreen = false
+    let mut title_step: i64 = 0
+    let mut size_step: i64 = 0
+    let mut pos_step: i64 = 0
+    let mut running = true
+
+    println("=== M2 Window Controls Demo ===")
+    println("Shortcuts:")
+    println("  T : Cycle window title (set_title)")
+    println("  S : Cycle client size 480x320 -> 720x480 -> 560x360 (set_size)")
+    println("  P : Move window position (set_position; Unsupported on Wayland)")
+    println("  F : Toggle fullscreen (set_fullscreen)")
+    println("  M : Minimize window (set_minimized)")
+    println("  H : Hide window for 1.5s then show again (set_visible)")
+    println("  I : Query is_focused() and scale_factor()")
+    println("  Esc / Close button : Close window and verify WindowClosed error")
+
+    while running {
+        let mut needs_redraw = false
+        match event.wait(none) {
+            Ok(Some(event.Event.Window(win_event))) => {
+                match win_event {
+                    event.WindowEvent.Resized { window: _, size: size } => {
+                        width = size.w
+                        height = size.h
+                        needs_redraw = true
+                        println("event resized -> {width:.0}x{height:.0}")
+                    }
+                    event.WindowEvent.Moved { window: _, position: pos } => {
+                        println("event moved -> ({pos.x:.0}, {pos.y:.0})")
+                    }
+                    event.WindowEvent.ScaleChanged { window: _, scale: scale } => {
+                        needs_redraw = true
+                        println("event scale_changed -> {scale:.2}")
+                    }
+                    event.WindowEvent.Focused(_) => {
+                        focused = true
+                        needs_redraw = true
+                        println("event focused")
+                    }
+                    event.WindowEvent.Unfocused(_) => {
+                        focused = false
+                        needs_redraw = true
+                        println("event unfocused")
+                    }
+                    event.WindowEvent.RedrawRequested(_) => {
+                        needs_redraw = true
+                    }
+                    event.WindowEvent.CloseRequested(_) => {
+                        running = false
+                    }
+                    _ => {}
+                }
+            }
+            Ok(Some(event.Event.Key(key_event))) => {
+                match key_event.action {
+                    event.KeyAction.Down => {
+                        match key_event.key {
+                            event.Key.T => {
+                                title_step += 1
+                                let next_title = "M2 Window Controls (#{title_step})"
+                                match window.set_title(id, next_title) {
+                                    Ok(_) => {
+                                        println("set_title -> \"{next_title}\"")
+                                    }
+                                    Err(e) => {
+                                        println("set_title error ({error_kind_name(e.kind)}): {e.message}")
+                                    }
+                                }
+                            }
+                            event.Key.S => {
+                                size_step = (size_step + 1) % 3
+                                let next_size = match size_step {
+                                    1 => geom.Size { w: 480.0, h: 320.0 }
+                                    2 => geom.Size { w: 720.0, h: 480.0 }
+                                    _ => geom.Size { w: 560.0, h: 360.0 }
+                                }
+                                let resized = window.set_size(id, next_size)
+                                match resized {
+                                    Ok(_) => {
+                                        println("set_size -> {next_size.w:.0}x{next_size.h:.0}")
+                                    }
+                                    Err(e) => {
+                                        println("set_size error ({error_kind_name(e.kind)}): {e.message}")
+                                    }
+                                }
+                            }
+                            event.Key.P => {
+                                pos_step = (pos_step + 1) % 3
+                                let next_pos = match pos_step {
+                                    1 => geom.Point { x: 120.0, y: 120.0 }
+                                    2 => geom.Point { x: 240.0, y: 180.0 }
+                                    _ => geom.Point { x: 80.0, y: 80.0 }
+                                }
+                                let moved = window.set_position(id, next_pos)
+                                match moved {
+                                    Ok(_) => {
+                                        println("set_position -> ({next_pos.x:.0}, {next_pos.y:.0})")
+                                    }
+                                    Err(e) => {
+                                        println("set_position -> {error_kind_name(e.kind)}: {e.message}")
+                                    }
+                                }
+                            }
+                            event.Key.F => {
+                                fullscreen = not fullscreen
+                                match window.set_fullscreen(id, fullscreen) {
+                                    Ok(_) => {
+                                        needs_redraw = true
+                                        println("set_fullscreen -> {fullscreen}")
+                                    }
+                                    Err(e) => {
+                                        fullscreen = not fullscreen
+                                        println("set_fullscreen error ({error_kind_name(e.kind)}): {e.message}")
+                                    }
+                                }
+                            }
+                            event.Key.M => {
+                                match window.set_minimized(id, true) {
+                                    Ok(_) => {
+                                        println("set_minimized(true) -> restore from taskbar/dock to continue")
+                                    }
+                                    Err(e) => {
+                                        println("set_minimized error ({error_kind_name(e.kind)}): {e.message}")
+                                    }
+                                }
+                            }
+                            event.Key.H => {
+                                if not hide_temporarily(id) {
+                                    running = false
+                                } else {
+                                    needs_redraw = true
+                                }
+                            }
+                            event.Key.I => {
+                                let focus_res = window.is_focused(id)
+                                let scale_res = window.scale_factor(id)
+                                let focus_text = match focus_res {
+                                    Ok(v) => "{v}"
+                                    Err(e) => "error({error_kind_name(e.kind)})"
+                                }
+                                let scale_text = match scale_res {
+                                    Ok(v) => "{v:.2}"
+                                    Err(e) => "error({error_kind_name(e.kind)})"
+                                }
+                                println("query -> is_focused={focus_text}, scale_factor={scale_text}, size={width:.0}x{height:.0}")
+                            }
+                            event.Key.Escape => {
+                                running = false
+                            }
+                            _ => {}
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Ok(_) => {}
+            Err(e) => {
+                std.io.eprintln("event error ({error_kind_name(e.kind)}): {e.message}")
+                return 1
+            }
+        }
+
+        if running and needs_redraw {
+            if not draw_status(id, width, height, focused, fullscreen) {
+                return 1
+            }
+        }
+    }
+
+    match window.close(id) {
+        Ok(_) => {
+            println("window.close -> Ok")
+        }
+        Err(e) => {
+            std.io.eprintln("close error ({error_kind_name(e.kind)}): {e.message}")
+            return 1
+        }
+    }
+
+    match window.set_title(id, "Closed") {
+        Ok(_) => {
+            std.io.eprintln("unexpected Ok after close")
+            return 1
+        }
+        Err(e) => {
+            println("post-close check -> {error_kind_name(e.kind)}: {e.message}")
+        }
+    }
+
+    return 0
+}

@@ -1,0 +1,18 @@
+/// Categories of GUI failures. Leave a fallback branch when matching.
+pub enum ErrorKind {
+    Unsupported
+    InvalidArgument
+    WindowClosed
+    Unavailable
+    PermissionDenied
+    Io
+    Decode
+    Render
+    Other
+}
+
+/// A GUI failure with its stable category and a human-readable diagnostic.
+pub struct GuiError {
+    pub kind: ErrorKind
+    pub message: str
+}

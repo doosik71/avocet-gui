@@ -1,0 +1,45 @@
+use gui
+use gui.cmd
+use gui.layout
+use gui.ui
+use gui.window
+
+struct Todo {
+    items: [str]
+    draft: str = ""
+}
+
+enum Msg {
+    Edit(str)
+    Add
+}
+
+fn update(state: Todo, msg: Msg) -> (Todo, cmd.Cmd<Msg>) {
+    let mut next = state
+    match msg {
+        Msg.Edit(draft) => {
+            next.draft = draft
+        }
+        Msg.Add => {
+            if next.draft.len() > 0 {
+                let label = next.draft
+                next.items.push(label)
+                next.draft = ""
+            }
+        }
+    }
+    return (next, cmd.empty<Msg>())
+}
+
+fn view(state: Todo) -> ui.Node<Msg> {
+    let items = state.items
+    return ui.column<Msg>([ui.row<Msg>([ui.text_input<Msg>(state.draft, |draft| Msg.Edit(draft), ui.TextInput { placeholder: "New task" }), ui.button<Msg>("Add", Msg.Add, ui.Button {})], ui.Row { gap: 8.0 }), ui.list<Msg>(items.len(), |index| ui.text<Msg>(items[index], ui.Text {}), ui.List { height: layout.Length.Fill(1.0) })], ui.Column { gap: 12.0, height: layout.Length.Fill(1.0) })
+}
+
+pub fn main() -> i32 {
+    let app = gui.App<Todo, Msg> { state: Todo { items: ["Read the API"] }, update: update, view: view, window: window.WindowOptions { title: "Tasks" } }
+    return match gui.run<Todo, Msg>(app) {
+        Ok(_) => 0
+        Err(_) => 1
+    }
+}

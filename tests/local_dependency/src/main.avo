@@ -1,6 +1,10 @@
 use gui.ui
 
 test "a local dependency exposes gui.ui and its public fields" {
-    let options = ui.Text { size: 24.0 }
-    assert options.size == 24.0
+    let sort = ui.TableSort { column: 2, direction: ui.SortDirection.Descending }
+    assert sort.column == 2
+    assert match sort.direction {
+        ui.SortDirection.Descending => true
+        _ => false
+    }
 }

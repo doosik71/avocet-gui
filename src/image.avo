@@ -1,0 +1,102 @@
+use error
+use native_status
+use c "avogui.h" as native
+use std.fs
+
+/// An owned image backed by decoded RGBA pixels.
+pub struct Image {
+    width: i64
+    height: i64
+    pixels: [u8]
+}
+
+/// The source format to decode. Auto identifies the format from its contents.
+pub enum Format {
+    Auto
+    Png
+    Jpeg
+    Svg
+}
+
+/// Optional output dimensions in physical pixels, including for SVG rasterization.
+pub struct DecodeOptions {
+    pub format: Format = Format.Auto
+    pub width: i64? = none
+    pub height: i64? = none
+}
+
+/// Returns the decoded width in physical pixels.
+pub fn width(image: Image) -> i64 {
+    return image.width
+}
+
+/// Returns the decoded height in physical pixels.
+pub fn height(image: Image) -> i64 {
+    return image.height
+}
+
+/// Returns tightly packed, row-major sRGB bytes with straight alpha in RGBA order.
+pub fn rgba(image: Image) -> [u8] {
+    return image.pixels
+}
+
+/// Loads and decodes a file. I/O and decoding failures are reported separately.
+pub fn load(path: str, options: DecodeOptions = DecodeOptions {}) -> Result<Image, error.GuiError> {
+    let bytes = match std.fs.read_bytes(path) {
+        Ok(bytes) => bytes
+        Err(message) => {
+            return Err(error.GuiError { kind: error.ErrorKind.Io, message: "load image: {message}" })
+        }
+    }
+    return decode(bytes, options)
+}
+
+/// Decodes PNG, JPEG, or SVG bytes into an image. Invalid input reports Decode.
+pub fn decode(bytes: [u8], options: DecodeOptions = DecodeOptions {}) -> Result<Image, error.GuiError> {
+    let format = match options.format {
+        Format.Auto => native.AG_IMAGE_AUTO
+        Format.Png => native.AG_IMAGE_PNG
+        Format.Jpeg => native.AG_IMAGE_JPEG
+        Format.Svg => native.AG_IMAGE_SVG
+    }
+    let requested_width = options.width ?? 0
+    let requested_height = options.height ?? 0
+    let mut decoded_width: i64 = 0
+    let mut decoded_height: i64 = 0
+    let info_rc = ffi {
+        native.ag_image_dimensions(bytes, i64(bytes.len), format, requested_width, requested_height,
+            ffi.addr_of(decoded_width), ffi.addr_of(decoded_height))
+    }
+    if info_rc < 0 {
+        return Err(native_status.failure(info_rc, "decode image"))
+    }
+    let pixel_count = decoded_width * decoded_height * 4
+    if pixel_count <= 0 or pixel_count > 268435456 {
+        return Err(native_status.failure(native.AG_RENDER, "decode image"))
+    }
+    let mut pixels: [u8] = []
+    let mut index: i64 = 0
+    while index < pixel_count {
+        pixels.push(0)
+        index += 1
+    }
+    let rc = ffi {
+        native.ag_image_decode_rgba(bytes, i64(bytes.len), format, decoded_width, decoded_height,
+            pixels, pixel_count)
+    }
+    if rc < 0 {
+        return Err(native_status.failure(rc, "decode image"))
+    }
+    return Ok(Image { width: decoded_width, height: decoded_height, pixels: pixels })
+}
+
+/// Creates an image from four straight-alpha sRGB bytes per pixel. Dimensions must be positive.
+pub fn from_rgba(width: i64, height: i64, pixels: [u8]) -> Result<Image, error.GuiError> {
+    if width <= 0 or height <= 0 or width > 32767 or height > 32767 or width * height > 67108864 {
+        return Err(native_status.failure(native.AG_INVALID, "create image"))
+    }
+    if pixels.len != width * height * 4 {
+        return Err(native_status.failure(native.AG_INVALID, "create image"))
+    }
+    return Ok(Image { width: width, height: height, pixels: pixels })
+}

@@ -1,0 +1,25 @@
+use shape
+
+// Run with `avocet run tests/enum/main.avo`. This local enum keeps the test
+// exercising variant lookup when the caller and the imported module both define enums.
+enum LocalEnum {
+    Marker
+}
+
+pub fn main() -> i32 {
+    let start = shape.Point { x: 30.0, y: 70.0 }
+    let end = shape.Point { x: 270.0, y: 210.0 }
+    let stops = [shape.Stop { at: 0.0 }, shape.Stop { at: 1.0 }]
+
+    let gradient = shape.Shape.LinearGradient { start: start, end: end, stops: stops }
+    let count = match gradient {
+        shape.Shape.LinearGradient { start: _, end: _, stops: stops } => stops.len
+    }
+    println("Direct construction: {count} stops")
+
+    if count != 2 {
+        std.io.eprintln("Expected 2 stops from direct construction")
+        return 1
+    }
+    return 0
+}

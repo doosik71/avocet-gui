@@ -1,0 +1,347 @@
+use std.env
+use std.fs
+use std.path
+use std.process
+use std.time
+
+pub struct StructTwoI8 {
+    pub a: i8
+    pub b: i8
+}
+
+pub struct StructI8ThenI16 {
+    pub a: i8
+    pub b: i16
+}
+
+pub struct StructI16ThenI8 {
+    pub a: i16
+    pub b: i8
+}
+
+pub struct StructI8I8I16 {
+    pub a: i8
+    pub b: i8
+    pub c: i16
+}
+
+pub struct StructAllInts {
+    pub a: i8
+    pub b: i16
+    pub c: i32
+    pub d: i64
+}
+
+pub fn make_two_i8() -> StructTwoI8 {
+    return StructTwoI8 { a: 0x11, b: 0x22 }
+}
+
+pub fn make_i8_then_i16() -> StructI8ThenI16 {
+    return StructI8ThenI16 { a: 0x11, b: 0x2233 }
+}
+
+pub fn make_i16_then_i8() -> StructI16ThenI8 {
+    return StructI16ThenI8 { a: 0x1122, b: 0x33 }
+}
+
+pub fn make_i8_i8_i16() -> StructI8I8I16 {
+    return StructI8I8I16 { a: 0x11, b: 0x22, c: 0x3344 }
+}
+
+pub fn make_all_ints() -> StructAllInts {
+    return StructAllInts { a: -1, b: -2, c: 0x33445566, d: 0x1122334455667788 }
+}
+
+pub fn make_list_i8() -> [i8] {
+    return [0x11, 0x22, 0x33, 0x44]
+}
+
+pub fn make_list_i16() -> [i16] {
+    return [0x1111, 0x2222, 0x3333, 0x4444]
+}
+
+pub fn make_list_struct() -> [StructTwoI8] {
+    return [StructTwoI8 { a: 1, b: 2 }]
+}
+
+fn compiler() -> str {
+    return env.var("AVOCET") ?? "avocet"
+}
+
+fn libc_name() -> str {
+    let os = env.var("OS") ?? ""
+    if os.starts_with("Windows") {
+        return "msvcrt"
+    }
+    return "c"
+}
+
+async fn run_child(program: str, args: [str]) -> Result<process.ProcessOutput, str> {
+    return await process.run(program, args, none, 60000, 1048576)
+}
+
+fn bytes_to_text(stage: str, name: str, bytes: [u8]) -> Result<str, str> {
+    let file = path.join(stage, name)
+    fs.write_bytes(file, bytes)?
+    return fs.read_text(file)
+}
+
+fn find_line_matching(text: str, a: str, b: str) -> str? {
+    for line in text.lines() {
+        if line.contains(a) and line.contains(b) {
+            return Some(line.trim())
+        }
+    }
+    return none
+}
+
+fn run_mlir_check() -> Result<(), str> {
+    let source = env.args()[0]
+    let stage = path.join(fs.temp_dir(), "avocet-alignment-mlir-{time.unix_ms()}")
+    fs.create_dir(stage)?
+    defer {
+        let _ = fs.remove_dir_all(stage)
+    }
+
+    let output = run_child(compiler(), ["emit-mlir", source])?
+    if output.exit_code != 0 or output.signal != 0 {
+        let err = bytes_to_text(stage, "stderr.txt", output.stderr)?
+        return Err("avocet emit-mlir failed: {err}")
+    }
+    let mlir = bytes_to_text(stage, "stdout.mlir", output.stdout)?
+
+    let s_two_i8 = find_line_matching(mlir, "avocet.alloc_struct", "ty = \"StructTwoI8\"") ?? return Err("missing StructTwoI8 in MLIR")
+    let s_i8_i16 = find_line_matching(mlir, "avocet.alloc_struct", "ty = \"StructI8ThenI16\"") ?? return Err("missing StructI8ThenI16 in MLIR")
+    let s_i16_i8 = find_line_matching(mlir, "avocet.alloc_struct", "ty = \"StructI16ThenI8\"") ?? return Err("missing StructI16ThenI8 in MLIR")
+    let s_i8_i8_i16 = find_line_matching(mlir, "avocet.alloc_struct", "ty = \"StructI8I8I16\"") ?? return Err("missing StructI8I8I16 in MLIR")
+    let s_all_ints = find_line_matching(mlir, "avocet.alloc_struct", "ty = \"StructAllInts\"") ?? return Err("missing StructAllInts in MLIR")
+    let l_i8 = find_line_matching(mlir, "avocet.alloc_list", "tensor<?xi8>") ?? return Err("missing [i8] in MLIR")
+    let l_i16 = find_line_matching(mlir, "avocet.alloc_list", "tensor<?xi16>") ?? return Err("missing [i16] in MLIR")
+    let l_struct = find_line_matching(mlir, "avocet.alloc_list", "(!avocet.obj) -> !avocet.list") ?? return Err("missing [StructTwoI8] in MLIR")
+
+    println("[MLIR layout]")
+    println("  StructTwoI8    : {s_two_i8}")
+    println("  StructI8ThenI16: {s_i8_i16}")
+    println("  StructI16ThenI8: {s_i16_i8}")
+    println("  StructI8I8I16  : {s_i8_i8_i16}")
+    println("  StructAllInts  : {s_all_ints}")
+    println("  [i8]           : {l_i8}")
+    println("  [i16]          : {l_i16}")
+    println("  [StructTwoI8]  : {l_struct}")
+
+    assert s_two_i8.contains("size = 2 : i64, align = 1 : i64, field_offset_0 = 0 : i64, field_offset_1 = 1 : i64")
+    assert s_i8_i16.contains("size = 4 : i64, align = 2 : i64, field_offset_0 = 0 : i64, field_offset_1 = 2 : i64")
+    assert s_i16_i8.contains("size = 4 : i64, align = 2 : i64, field_offset_0 = 0 : i64, field_offset_1 = 2 : i64")
+    assert s_i8_i8_i16.contains("size = 4 : i64, align = 2 : i64, field_offset_0 = 0 : i64, field_offset_1 = 1 : i64, field_offset_2 = 2 : i64")
+    assert s_all_ints.contains("size = 16 : i64, align = 8 : i64, field_offset_0 = 0 : i64, field_offset_1 = 2 : i64, field_offset_2 = 4 : i64, field_offset_3 = 8 : i64")
+    assert l_i8.contains("stride = 1 : i64, elem_size = 1 : i64, elem_align = 1 : i64")
+    assert l_i16.contains("stride = 2 : i64, elem_size = 2 : i64, elem_align = 2 : i64")
+    assert l_struct.contains("stride = 8 : i64, elem_size = 8 : i64, elem_align = 8 : i64")
+    return Ok(())
+}
+
+fn runtime_probe_header() -> str {
+    return """void *memcpy(void *dst, const void *src, unsigned long long n);
+void *memmove(void *dst, unsigned long long src_addr, unsigned long long n);
+"""
+}
+
+fn runtime_probe_source() -> str {
+    return """use c "align_probe.h" as mem
+
+struct StructTwoI8 {{
+    a: i8
+    b: i8
+}}
+
+struct StructI8ThenI16 {{
+    a: i8
+    b: i16
+}}
+
+struct StructI16ThenI8 {{
+    a: i16
+    b: i8
+}}
+
+struct StructI8I8I16 {{
+    a: i8
+    b: i8
+    c: i16
+}}
+
+struct StructAllInts {{
+    a: i8
+    b: i16
+    c: i32
+    d: i64
+}}
+
+fn read_u8(addr: u64) -> u64 {{
+    let mut v: u64 = 0
+    let _ = ffi {{ mem.memmove(ffi.addr_of(v), addr, 1) }}
+    return v
+}}
+
+fn read_u16(addr: u64) -> u64 {{
+    let mut v: u64 = 0
+    let _ = ffi {{ mem.memmove(ffi.addr_of(v), addr, 2) }}
+    return v
+}}
+
+fn read_u32(addr: u64) -> u64 {{
+    let mut v: u64 = 0
+    let _ = ffi {{ mem.memmove(ffi.addr_of(v), addr, 4) }}
+    return v
+}}
+
+fn read_u64(addr: u64) -> u64 {{
+    let mut v: u64 = 0
+    let _ = ffi {{ mem.memmove(ffi.addr_of(v), addr, 8) }}
+    return v
+}}
+
+fn find_u8_offset(base: u64, limit: u64, target: u64) -> i64 {{
+    let mut off: u64 = 0
+    while off < limit {{
+        if read_u8(base + off) == target {{
+            return i64(off)
+        }}
+        off += 1
+    }}
+    return -1
+}}
+
+fn find_u16_offset(base: u64, limit: u64, target: u64) -> i64 {{
+    let mut off: u64 = 0
+    while off + 2 <= limit {{
+        if read_u16(base + off) == target {{
+            return i64(off)
+        }}
+        off += 1
+    }}
+    return -1
+}}
+
+test "measure Cranelift JIT runtime memory offsets" {{
+    let mut s1 = StructTwoI8 {{ a: 0x11, b: 0x22 }}
+    let mut s2 = StructI8ThenI16 {{ a: 0x11, b: 0x2233 }}
+    let mut s2b = StructI16ThenI8 {{ a: 0x1122, b: 0x33 }}
+    let mut s3 = StructI8I8I16 {{ a: 0x11, b: 0x22, c: 0x3344 }}
+    let mut s4 = StructAllInts {{ a: -1, b: -2, c: 0x33445566, d: 0x1122334455667788 }}
+    let mut l8: [i8] = [0x11, 0x22, 0x33, 0x44]
+    let mut l16: [i16] = [0x1111, 0x2222, 0x3333, 0x4444]
+
+    let mut p1: u64 = 0
+    let mut p2: u64 = 0
+    let mut p2b: u64 = 0
+    let mut p3: u64 = 0
+    let mut p4: u64 = 0
+    let mut pl8: u64 = 0
+    let mut pl16: u64 = 0
+    let _ = ffi {{ mem.memcpy(ffi.addr_of(p1), ffi.addr_of(s1), 8) }}
+    let _ = ffi {{ mem.memcpy(ffi.addr_of(p2), ffi.addr_of(s2), 8) }}
+    let _ = ffi {{ mem.memcpy(ffi.addr_of(p2b), ffi.addr_of(s2b), 8) }}
+    let _ = ffi {{ mem.memcpy(ffi.addr_of(p3), ffi.addr_of(s3), 8) }}
+    let _ = ffi {{ mem.memcpy(ffi.addr_of(p4), ffi.addr_of(s4), 8) }}
+    let _ = ffi {{ mem.memcpy(ffi.addr_of(pl8), ffi.addr_of(l8), 8) }}
+    let _ = ffi {{ mem.memcpy(ffi.addr_of(pl16), ffi.addr_of(l16), 8) }}
+
+    // Struct fields: i8 occupies 1 byte (align 1), i16 occupies 2 bytes (align 2).
+    assert read_u8(p1 + 0) == 0x11
+    assert read_u8(p1 + 1) == 0x22
+
+    assert read_u8(p2 + 0) == 0x11
+    assert read_u16(p2 + 2) == 0x2233
+
+    assert read_u16(p2b + 0) == 0x1122
+    assert read_u8(p2b + 2) == 0x33
+
+    assert read_u8(p3 + 0) == 0x11
+    assert read_u8(p3 + 1) == 0x22
+    assert read_u16(p3 + 2) == 0x3344
+
+    assert read_u8(p4 + 0) == 0xff
+    assert read_u16(p4 + 2) == 0xfffe
+    assert read_u32(p4 + 4) == 0x33445566
+    assert read_u64(p4 + 8) == 0x1122334455667788
+
+    // List backing buffer pointer sits at header offset +16 (after len and cap).
+    let data8 = read_u64(pl8 + 16)
+    let data16 = read_u64(pl16 + 16)
+    let off_i8_0 = find_u8_offset(data8, 32, 0x11)
+    let off_i8_1 = find_u8_offset(data8, 32, 0x22)
+    let off_i8_2 = find_u8_offset(data8, 32, 0x33)
+    let off_i8_3 = find_u8_offset(data8, 32, 0x44)
+    let stride_i8 = off_i8_1 - off_i8_0
+    assert off_i8_2 - off_i8_1 == stride_i8
+    assert off_i8_3 - off_i8_2 == stride_i8
+
+    let off_i16_0 = find_u16_offset(data16, 32, 0x1111)
+    let off_i16_1 = find_u16_offset(data16, 32, 0x2222)
+    let off_i16_2 = find_u16_offset(data16, 32, 0x3333)
+    let off_i16_3 = find_u16_offset(data16, 32, 0x4444)
+    let stride_i16 = off_i16_1 - off_i16_0
+    assert off_i16_2 - off_i16_1 == stride_i16
+    assert off_i16_3 - off_i16_2 == stride_i16
+
+    println("[Cranelift JIT runtime memory]")
+    println("  StructTwoI8    : a@+0 (1B), b@+1 (1B)")
+    println("  StructI8ThenI16: a@+0 (1B), pad@+1 (1B), b@+2 (2B)")
+    println("  StructI16ThenI8: a@+0 (2B), b@+2 (1B)")
+    println("  StructI8I8I16  : a@+0 (1B), b@+1 (1B), c@+2 (2B)")
+    println("  StructAllInts  : a@+0 (1B), pad@+1 (1B), b@+2 (2B), c@+4 (4B), d@+8 (8B)")
+    println("  [i8]  offsets  = [{{off_i8_0}}, {{off_i8_1}}, {{off_i8_2}}, {{off_i8_3}}] -> stride = {{stride_i8}} bytes")
+    println("  [i16] offsets  = [{{off_i16_0}}, {{off_i16_1}}, {{off_i16_2}}, {{off_i16_3}}] -> stride = {{stride_i16}} bytes")
+
+    assert stride_i8 == 8
+    assert stride_i16 == 8
+}}
+"""
+}
+
+fn run_jit_memory_check() -> Result<(), str> {
+    let stage = path.join(fs.temp_dir(), "avocet-alignment-jit-{time.unix_ms()}")
+    fs.create_dir(stage)?
+    defer {
+        let _ = fs.remove_dir_all(stage)
+    }
+
+    let header = path.join(stage, "align_probe.h")
+    let probe = path.join(stage, "probe.avo")
+    fs.write_text(header, runtime_probe_header())?
+    fs.write_text(probe, runtime_probe_source())?
+
+    let output = run_child(compiler(), ["test", probe, "-I", stage, "-l", libc_name()])?
+    let stdout = bytes_to_text(stage, "stdout.txt", output.stdout)?
+    if stdout.len > 0 {
+        print(stdout)
+    }
+    if output.exit_code != 0 or output.signal != 0 {
+        let stderr = bytes_to_text(stage, "stderr.txt", output.stderr)?
+        return Err("JIT memory probe failed: {stderr}")
+    }
+    return Ok(())
+}
+
+test "MLIR layout for i8 and i16 in structs and lists" {
+    let ok = match run_mlir_check() {
+        Ok(_) => true
+        Err(msg) => {
+            std.io.eprintln(msg)
+            false
+        }
+    }
+    assert ok
+}
+
+test "Cranelift JIT runtime memory layout for i8 and i16 in structs and lists" {
+    let ok = match run_jit_memory_check() {
+        Ok(_) => true
+        Err(msg) => {
+            std.io.eprintln(msg)
+            false
+        }
+    }
+    assert ok
+}

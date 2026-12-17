@@ -1,0 +1,56 @@
+use gui
+use gui.anim
+use gui.cmd
+use gui.geom
+use gui.style
+use gui.ui
+use gui.window
+
+struct Settings {
+    enabled: bool = true
+    volume: f32 = 0.5
+    theme: i64 = 0
+}
+
+enum Msg {
+    Toggle(bool)
+    Volume(f32)
+    Theme(i64)
+}
+
+fn update(state: Settings, msg: Msg) -> (Settings, cmd.Cmd<Msg>) {
+    let mut next = state
+    match msg {
+        Msg.Toggle(enabled) => {
+            next.enabled = enabled
+        }
+        Msg.Volume(volume) => {
+            next.volume = volume
+        }
+        Msg.Theme(index) => {
+            next.theme = index
+            let mode = match index {
+                1 => style.ThemeMode.Light
+                2 => style.ThemeMode.Dark
+                _ => style.ThemeMode.System
+            }
+            return (next, cmd.set_theme_mode<Msg>(mode))
+        }
+    }
+    return (next, cmd.empty<Msg>())
+}
+
+fn view(state: Settings) -> ui.Node<Msg> {
+    let controls = ui.column<Msg>([ui.switch<Msg>("Audio", state.enabled, |value| Msg.Toggle(value), ui.Switch {}), ui.slider<Msg>(state.volume, |value| Msg.Volume(value), ui.Slider { visible: state.enabled, label: Some("Volume") }), ui.select<Msg>(["System", "Light", "Dark"], Some(state.theme), |index| Msg.Theme(index), ui.Select { label: Some("Appearance") })], ui.Column { gap: 12.0 })
+    let card = ui.card<Msg>(controls, ui.Card { padding: geom.uniform_insets(16.0) })
+    let transition = anim.Motion.Timed(anim.Transition { duration: std.time.ms(120) })
+    return ui.animate<Msg>(card, transition, ui.Animate { key: Some("settings"), property: ui.AnimatedProperty.Bounds })
+}
+
+pub fn main() -> i32 {
+    let app = gui.App<Settings, Msg> { state: Settings {}, update: update, view: view, window: window.WindowOptions { title: "Settings" } }
+    return match gui.run<Settings, Msg>(app) {
+        Ok(_) => 0
+        Err(_) => 1
+    }
+}
